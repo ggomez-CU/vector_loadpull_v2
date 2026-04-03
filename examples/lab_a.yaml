@@ -1,0 +1,37 @@
+name: Lab Bench A
+
+instruments:
+  vna:
+    driver: ZVA
+    resource: "TCPIP0::192.168.1.10::5025::SOCKET"
+    timeout_s: 10.0
+
+  source_tuner:
+    driver: FocusCCMT
+    resource: "TCPIP0::192.168.1.11::23::SOCKET"
+    timeout_s: 30.0
+
+  load_tuner:
+    driver: FocusCCMT
+    resource: "TCPIP0::192.168.1.12::23::SOCKET"
+    timeout_s: 30.0
+
+  drain_supply:
+    driver: N6705C
+    resource: "GPIB::5::INSTR"
+    channel: 1
+    timeout_s: 5.0
+
+  gate_supply:
+    driver: N6705C
+    resource: "GPIB::5::INSTR"
+    channel: 2
+    timeout_s: 5.0
+
+  dmm:
+    driver: K34400A
+    resource: "GPIB::7::INSTR"
+    timeout_s: 5.0
+
+timing:
+  seconds_per_point: 2.0

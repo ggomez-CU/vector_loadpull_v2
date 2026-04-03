@@ -1,0 +1,12 @@
+name: Example E36232A Bench
+
+instruments:
+  vdd:
+    driver: E36232A
+    resource: "TCPIP0::192.168.1.31::5025::SOCKET"   # replace with your E36232A's IP
+    channel: 1
+
+  vgg:
+    driver: E36232A
+    resource: "TCPIP0::192.168.1.31::5025::SOCKET"   # same resource — runner shares the connection
+    channel: 2

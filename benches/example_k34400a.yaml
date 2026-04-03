@@ -1,0 +1,7 @@
+name: Example K34400A Bench
+
+instruments:
+  dmm:
+    driver: K34400A
+    resource: "TCPIP0::192.168.1.40::5025::SOCKET"   # replace with your DMM's IP
+    timeout_s: 10.0

@@ -1,0 +1,30 @@
+name: Lab Bench
+
+instruments:
+  vna:
+    driver: ZVA
+    resource: "TCPIP0::10.0.0.10::inst0::INSTR"
+    timeout_s: 10.0
+
+  source_tuner:
+    driver: FocusCCMT
+    resource: "TCPIP0::10.0.0.2::23::SOCKET"
+    timeout_s: 10.0
+
+  load_tuner:
+    driver: FocusCCMT
+    resource: "TCPIP0::10.0.0.2::23::SOCKET"
+    timeout_s: 10.0
+
+  input_meter:
+    driver: NRP67T
+    resource: "USB0::0x0AAD::0x0158::101117::0::INSTR"
+    timeout_s: 10.0
+
+  output_meter:
+    driver: HP437B
+    resource: "GPIB::17::INSTR"
+    timeout_s: 10.0
+
+timing:
+  seconds_per_point: 1.0

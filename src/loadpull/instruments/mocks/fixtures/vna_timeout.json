@@ -1,0 +1,5 @@
+{
+    "_description": "VNA timeout fixture — measure calls raise TimeoutError. Used to test error handling in test scripts and runner shutdown.",
+    "identify": "Rohde&Schwarz,ZVA67,mock-serial,mock-fw",
+    "simulate_timeout_on": ["measure_sparams", "measure_sparams_sweep", "measure_waves", "measure_waves_sweep"]
+}

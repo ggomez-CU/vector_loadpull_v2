@@ -1,0 +1,8 @@
+name: Example Focus CCMT Bench
+
+instruments:
+  source_tuner:
+    driver: FocusCCMT
+    transport: visa
+    resource: "TCPIP0::10.0.0.2::23::SOCKET"
+    timeout_s: 10.0

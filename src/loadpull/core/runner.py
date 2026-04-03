@@ -1,0 +1,467 @@
+"""
+Test runner and preflight system.
+
+Responsibilities:
+  1. Load a test script via importlib
+  2. Validate structure (run, shutdown present; all params annotated)
+  3. Preflight: cross-check instruments against bench YAML, dry-run shutdown,
+     print report, optionally wait for confirmation
+  4. Execute: connect instruments via ExitStack, run test, call shutdown on exit
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import inspect
+import logging
+import sys
+from contextlib import ExitStack
+from datetime import datetime, timezone
+from pathlib import Path
+from types import ModuleType
+from typing import get_type_hints
+
+from loadpull.config.bench import load_bench
+from loadpull.config.schema import BenchConfig
+from loadpull.core.context import TestContext
+from loadpull.core.exceptions import (
+    ConfigurationError,
+    MissingInstrumentError,
+    DriverInterfaceMismatchError,
+    PreflightError,
+)
+from loadpull.core.registry import registry
+from loadpull.core.results import (
+    ResultWriter,
+    ConsolidationThread,
+    write_manifest,
+    complete_manifest,
+    consolidate_wal,
+)
+from loadpull.instruments.base import Instrument
+
+log = logging.getLogger("loadpull.runner")
+
+
+# ── Test script loading ───────────────────────────────────────────────────────
+
+def load_test(path: str | Path) -> ModuleType:
+    """Load a test script by file path. Returns the module."""
+    path = Path(path).resolve()
+
+    if not path.exists():
+        raise ConfigurationError(f"Test file not found: {path}")
+
+    spec   = importlib.util.spec_from_file_location("_loadpull_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    if not hasattr(module, "run"):
+        raise PreflightError(
+            f"{path.name}: missing required function 'run'"
+        )
+
+    if not hasattr(module, "shutdown"):
+        raise PreflightError(
+            f"{path.name}: missing required function 'shutdown' — "
+            f"define it explicitly, even if empty:\n\n"
+            f"    def shutdown():\n        pass\n"
+        )
+
+    return module
+
+
+def get_instrument_params(fn) -> dict[str, type]:
+    """Return {param_name: type} for all non-ctx parameters of fn."""
+    hints = get_type_hints(fn)
+    return {
+        name: typ
+        for name, typ in hints.items()
+        if name not in ("ctx", "return")
+    }
+
+
+def check_annotations(module: ModuleType) -> None:
+    """Block if any instrument parameter in run() or shutdown() is unannotated."""
+    for fn_name in ("run", "shutdown"):
+        fn  = getattr(module, fn_name)
+        sig = inspect.signature(fn)
+        for param_name, param in sig.parameters.items():
+            if param_name == "ctx":
+                continue
+            if param.annotation is inspect.Parameter.empty:
+                raise PreflightError(
+                    f"{fn_name}(): parameter '{param_name}' has no type annotation.\n"
+                    f"All instrument parameters must be annotated, e.g.:\n\n"
+                    f"    def {fn_name}({param_name}: SomeInstrumentType, ...)"
+                )
+
+
+def get_required_instruments(module: ModuleType) -> dict[str, type]:
+    """Union of annotated instrument params from run() and shutdown()."""
+    instruments = {}
+    instruments.update(get_instrument_params(module.run))
+    instruments.update(get_instrument_params(module.shutdown))
+    return instruments
+
+
+# ── Preflight ─────────────────────────────────────────────────────────────────
+
+def _validate_against_bench(
+    required: dict[str, type],
+    bench: BenchConfig,
+) -> None:
+    """Block if any required instrument is missing from the bench YAML."""
+    for name, interface in required.items():
+        if name not in bench.instruments:
+            raise MissingInstrumentError(
+                f"Test requires instrument '{name}' ({interface.__name__}) "
+                f"but it is not declared in bench '{bench.name}'.\n"
+                f"Available instruments: {sorted(bench.instruments)}"
+            )
+        inst_cfg = bench.instruments[name]
+        try:
+            registry.validate(inst_cfg.driver, interface)
+        except DriverInterfaceMismatchError as e:
+            raise PreflightError(str(e)) from e
+
+
+def _build_mock_instruments(
+    required: dict[str, type],
+    bench: BenchConfig,
+) -> dict[str, Instrument]:
+    """Instantiate mock instruments for dry-run / preflight."""
+    from loadpull.instruments.mocks.vna import MockVNA
+    from loadpull.instruments.mocks.tuner import MockTuner
+    from loadpull.instruments.mocks.power_supply import MockPowerSupply
+    from loadpull.instruments.mocks.dmm import MockDMM
+    from loadpull.instruments.mocks.power_meter import MockPowerMeter
+    from loadpull.instruments.vna.interface import VNA
+    from loadpull.instruments.tuner.interface import Tuner
+    from loadpull.instruments.power_supply.interface import PowerSupply
+    from loadpull.instruments.dmm.interface import DMM
+    from loadpull.instruments.power_meter.interface import PowerMeter
+
+    _mock_map = {
+        VNA:          MockVNA,
+        Tuner:        MockTuner,
+        PowerSupply:  MockPowerSupply,
+        DMM:          MockDMM,
+        PowerMeter:   MockPowerMeter,
+    }
+
+    mocks = {}
+    for name, interface in required.items():
+        mock_cls = _mock_map.get(interface)
+        if mock_cls is None:
+            raise PreflightError(
+                f"No mock available for interface '{interface.__name__}'. "
+                f"Cannot run preflight for instrument '{name}'."
+            )
+        inst = mock_cls()
+        inst.connect()
+        mocks[name] = inst
+
+    return mocks
+
+
+def _dry_run_shutdown(
+    module: ModuleType,
+    mocks: dict[str, Instrument],
+) -> list[str]:
+    """Run shutdown() with mock instruments, return recorded call sequence."""
+    shutdown_params = get_instrument_params(module.shutdown)
+    kwargs = {name: mocks[name] for name in shutdown_params}
+
+    # Clear recorders so we only see shutdown calls
+    for inst in kwargs.values():
+        inst.recorder.clear()
+
+    module.shutdown(**kwargs)
+
+    # Collect calls across all instruments in order (by timestamp)
+    from loadpull.instruments.mocks.base import RecordedCall
+    all_calls: list[tuple[str, RecordedCall]] = []
+    for inst_name, inst in kwargs.items():
+        for call in inst.recorder.all_calls():
+            all_calls.append((inst_name, call))
+
+    all_calls.sort(key=lambda x: x[1].timestamp)
+
+    lines = []
+    for i, (inst_name, call) in enumerate(all_calls, 1):
+        args_str = ", ".join(
+            [repr(a) for a in call.args]
+            + [f"{k}={repr(v)}" for k, v in call.kwargs.items()]
+        )
+        lines.append(f"    {i:>2}.  {inst_name}.{call.method}({args_str})")
+
+    return lines
+
+
+def _estimate_points(module: ModuleType, mocks: dict[str, Instrument]) -> int:
+    """Dry-run run() with a counting context to estimate total record() calls."""
+    from loadpull.cal.cal_store import CalStore
+
+    class _CountingWriter:
+        def __init__(self):
+            self.count = 0
+        def write(self, group, data):
+            self.count += 1
+
+    writer    = _CountingWriter()
+    cal_store = CalStore(Path("."))  # dummy path for dry-run
+    ctx       = TestContext(writer=writer, cal_store=cal_store, run_dir=Path("."))
+
+    run_params = get_instrument_params(module.run)
+    has_ctx    = "ctx" in inspect.signature(module.run).parameters
+
+    kwargs = {name: mocks[name] for name in run_params if name in mocks}
+    if has_ctx:
+        kwargs["ctx"] = ctx
+
+    try:
+        module.run(**kwargs)
+    except Exception:
+        pass  # best-effort estimate
+
+    return writer.count
+
+
+def _print_preflight_report(
+    module:          ModuleType,
+    bench:           BenchConfig,
+    required:        dict[str, type],
+    shutdown_lines:  list[str],
+    point_count:     int,
+    run_dir:         Path,
+    mock:            bool,
+) -> None:
+    name       = getattr(getattr(module, "METADATA", {}), "get", lambda k, d: d)("name", "Unknown")
+    if isinstance(getattr(module, "METADATA", None), dict):
+        name = module.METADATA.get("name", "Unknown")
+
+    spp        = bench.timing.seconds_per_point
+    est_secs   = point_count * spp
+    est_str    = f"~{int(est_secs)}s" if est_secs < 120 else f"~{est_secs/60:.1f} min"
+    mode_label = "  [MOCK — no hardware]" if mock else ""
+
+    print()
+    print("═" * 55)
+    print(f"  PREFLIGHT: {name}{mode_label}")
+    print(f"  Bench:     {bench.name}")
+    print("═" * 55)
+    print()
+    print("  Instruments")
+    for inst_name, interface in required.items():
+        cfg     = bench.instruments[inst_name]
+        addr    = cfg.address_with_channel()
+        driver  = cfg.driver
+        print(f"    {inst_name:<16} {driver:<14} {addr:<24} ✓")
+    print()
+    print("  Shutdown sequence")
+    if shutdown_lines:
+        for line in shutdown_lines:
+            print(line)
+    else:
+        print("    (empty — no shutdown actions)")
+    print()
+    print(f"  Estimated points:   {point_count}")
+    print(f"  Estimated duration: {est_str}  ({spp}s/point)")
+    print()
+    print(f"  Output")
+    print(f"    {run_dir}")
+    print()
+    print("═" * 55)
+
+
+# ── Instrument connection ─────────────────────────────────────────────────────
+
+def _connect_real_instruments(
+    required: dict[str, type],
+    bench:    BenchConfig,
+) -> dict[str, Instrument]:
+    """Instantiate and connect real instrument drivers from the bench config."""
+    # Group by address to share physical connections for multi-channel supplies
+    from loadpull.transport.visa import VisaTransport
+
+    connection_cache: dict[str, object] = {}
+    instruments: dict[str, Instrument]  = {}
+
+    for name, interface in required.items():
+        cfg  = bench.instruments[name]
+        cls  = registry.resolve(cfg.driver)
+        addr = cfg.address_str()
+
+        # Reuse existing transport if same address (multi-channel supplies)
+        if addr not in connection_cache:
+            # Bench YAML takes priority; fall back to driver-level class constant.
+            read_term  = (cfg.read_terminator
+                          if cfg.read_terminator  is not None
+                          else getattr(cls, "READ_TERMINATOR",  None))
+            write_term = (cfg.write_terminator
+                          if cfg.write_terminator is not None
+                          else getattr(cls, "WRITE_TERMINATOR", None))
+            transport = VisaTransport(
+                cfg.resource, cfg.timeout_s,
+                read_terminator=read_term,
+                write_terminator=write_term,
+            )
+            connection_cache[addr] = transport
+
+        transport = connection_cache[addr]
+
+        # Construct driver — pass channel if declared
+        if cfg.channel is not None:
+            inst = cls(transport, channel=cfg.channel)
+        else:
+            inst = cls(transport)
+
+        instruments[name] = inst
+
+    return instruments
+
+
+# ── Main run entry point ──────────────────────────────────────────────────────
+
+def run_test(
+    test_path:  str | Path,
+    bench_path: str | Path,
+    runs_dir:   Path,
+    mock:       bool = False,
+    force:      bool = False,
+) -> None:
+    """Load, preflight, and execute a test script.
+
+    Args:
+        test_path:  Path to the test .py file.
+        bench_path: Path to the bench YAML file.
+        runs_dir:   Directory where run subdirectories are created.
+        mock:       If True, use mock instruments (no hardware).
+        force:      If True, skip preflight confirmation prompt.
+    """
+    test_path  = Path(test_path).resolve()
+    bench_path = Path(bench_path).resolve()
+
+    # ── Load ──────────────────────────────────────────────────────────────────
+    bench  = load_bench(bench_path)
+    module = load_test(test_path)
+    check_annotations(module)
+    required = get_required_instruments(module)
+
+    # ── Validate ──────────────────────────────────────────────────────────────
+    _validate_against_bench(required, bench)
+
+    # ── Preflight dry-run ─────────────────────────────────────────────────────
+    mocks          = _build_mock_instruments(required, bench)
+    shutdown_lines = _dry_run_shutdown(module, mocks)
+    point_count    = _estimate_points(module, mocks)
+
+    # ── Create run directory ──────────────────────────────────────────────────
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    test_name = getattr(getattr(module, "METADATA", {}), "get",
+                        lambda k, d: d)("name", test_path.stem)
+    if isinstance(getattr(module, "METADATA", None), dict):
+        test_name = module.METADATA.get("name", test_path.stem)
+
+    slug    = test_path.stem
+    run_dir = runs_dir / f"{timestamp}_{slug}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    # ── Print report ──────────────────────────────────────────────────────────
+    _print_preflight_report(
+        module, bench, required, shutdown_lines,
+        point_count, run_dir, mock,
+    )
+
+    if not force:
+        answer = input("  Proceed? [y/n]: ").strip().lower()
+        if answer != "y":
+            print("  Aborted.")
+            run_dir.rmdir()
+            return
+
+    print()
+
+    # ── Write manifest ────────────────────────────────────────────────────────
+    write_manifest(
+        run_dir    = run_dir,
+        test_name  = test_name,
+        bench_name = bench.name,
+        test_file  = str(test_path),
+        bench_file = str(bench_path),
+    )
+
+    # ── Connect instruments ───────────────────────────────────────────────────
+    if mock:
+        instruments = mocks
+    else:
+        print("  Connecting instruments...")
+        instruments = _connect_real_instruments(required, bench)
+        for name, inst in instruments.items():
+            inst.connect()
+            print(f"    {name:<16} ✓")
+        print()
+
+    # ── Set up results ────────────────────────────────────────────────────────
+    from loadpull.cal.cal_store import CalStore
+
+    writer       = ResultWriter(run_dir)
+    consolidator = ConsolidationThread(run_dir, interval_s=60.0)
+    cal_store    = CalStore(run_dir.parent.parent / "calfiles")
+    ctx          = TestContext(writer=writer, cal_store=cal_store, run_dir=run_dir)
+
+    consolidator.start()
+
+    # ── Execute with guaranteed shutdown ─────────────────────────────────────
+    run_params      = get_instrument_params(module.run)
+    shutdown_params = get_instrument_params(module.shutdown)
+    has_ctx         = "ctx" in inspect.signature(module.run).parameters
+
+    try:
+        print("  Running...")
+        run_kwargs = {name: instruments[name] for name in run_params}
+        if has_ctx:
+            run_kwargs["ctx"] = ctx
+        module.run(**run_kwargs)
+        print()
+
+    except Exception as e:
+        print(f"\n  ERROR: {type(e).__name__}: {e}")
+        log.error("run() raised %s: %s", type(e).__name__, e)
+
+    finally:
+        # Always runs — clean exit or crash
+        print("  Shutdown...")
+        shutdown_kwargs = {name: instruments[name] for name in shutdown_params}
+        try:
+            module.shutdown(**shutdown_kwargs)
+            print("    ✓")
+        except Exception as e:
+            print(f"    WARNING: shutdown raised {type(e).__name__}: {e}")
+
+        # Disconnect all instruments
+        for name, inst in instruments.items():
+            try:
+                inst.disconnect()
+            except Exception:
+                pass
+
+        # Final consolidation
+        consolidator.stop()
+        writer.close()
+        print("  Finalising data...")
+        count = consolidate_wal(run_dir)
+
+        # Verify and clean up WAL
+        manifest_count = count
+        complete_manifest(run_dir, manifest_count)
+        wal_path = run_dir / "wal.jsonl"
+        if wal_path.exists():
+            wal_path.unlink()
+            print(f"    wal.jsonl → data.nc  ✓  ({count} points)")
+            print(f"    wal.jsonl deleted    ✓")
+
+        print()
+        print(f"  Done. Results: {run_dir}")
+        print("═" * 55)

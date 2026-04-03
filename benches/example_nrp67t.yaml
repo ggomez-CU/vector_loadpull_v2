@@ -1,0 +1,7 @@
+name: Example NRP67T Bench
+
+instruments:
+  power_meter:
+    driver: NRP67T
+    resource: "TCPIP0::192.168.1.50::5025::SOCKET"   # replace with your NRP67T's IP
+    timeout_s: 10.0

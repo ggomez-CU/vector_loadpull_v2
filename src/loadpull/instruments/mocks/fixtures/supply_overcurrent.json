@@ -1,0 +1,7 @@
+{
+    "_description": "Supply overcurrent fixture — measure_current returns a value exceeding typical limits. Used to test safety handling in test scripts.",
+    "identify": "Keysight,N6705C,mock-serial,mock-fw",
+    "voltage_v": 2.8,
+    "current_a": 0.45,
+    "noise_pct": 0.01
+}

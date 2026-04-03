@@ -1,0 +1,7 @@
+{
+    "_description": "Clean supply responses — nominal operation",
+    "identify": "Keysight,N6705C,mock-serial,mock-fw",
+    "voltage_v": 3.0,
+    "current_a": 0.05,
+    "noise_pct": 0.01
+}

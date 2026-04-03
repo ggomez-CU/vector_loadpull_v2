@@ -1,0 +1,12 @@
+name: Example N6705C Bench
+
+instruments:
+  vdd:
+    driver: N6705C
+    resource: "TCPIP0::192.168.1.30::5025::SOCKET"   # replace with your N6705C's IP
+    channel: 1
+
+  vgg:
+    driver: N6705C
+    resource: "TCPIP0::192.168.1.30::5025::SOCKET"   # same resource — runner shares the connection
+    channel: 2
