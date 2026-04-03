@@ -72,6 +72,14 @@ class VisaTransport:
 
     # ── I/O ───────────────────────────────────────────────────────────────────
 
+    def device_clear(self) -> None:
+        """Send a device clear (VI_CLEAR / GPIB SDC) to reset the instrument interface."""
+        if self._inst is not None:
+            try:
+                self._inst.clear()
+            except Exception:
+                pass
+
     def write(self, command: str) -> None:
         self._assert_connected()
         try:

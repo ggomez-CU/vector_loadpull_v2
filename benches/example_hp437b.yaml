@@ -3,6 +3,5 @@ name: Example HP437B Bench
 instruments:
   power_meter:
     driver: HP437B
-    transport: visa
-    resource: "GPIB::13::INSTR"   # replace with your GPIB address
+    resource: "GPIB1::17::INSTR"
     timeout_s: 10.0

@@ -23,7 +23,7 @@ instruments:
 
   output_meter:
     driver: HP437B
-    resource: "GPIB::17::INSTR"
+    resource: "GPIB1::17::INSTR"
     timeout_s: 10.0
 
 timing:

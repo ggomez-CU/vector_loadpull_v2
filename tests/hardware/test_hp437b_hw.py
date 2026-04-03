@@ -5,20 +5,37 @@ The meter must have a sensor connected and terminated for a valid reading.
 Noise-floor values are acceptable — the test only checks type and range.
 
 Run with:
-    pytest tests/hardware/ --bench benches/lab.yaml
+    pytest tests/hardware/test_hp437b_hw.py --bench benches/example_hp437b.yaml
 """
 
 import pytest
 
 from loadpull.instruments.power_meter.hp437b import HP437B
 
-_TEST_FREQ_HZ = 3e9  # 1 GHz
+_TEST_FREQ_HZ = 3e9
 
 
 @pytest.fixture(scope="module")
-def meter(connected_transport):
-    driver = HP437B(connected_transport)
+def meter(bench):
+    """Instantiate an HP437B driver, connect it, yield, then disconnect."""
+    from loadpull.transport.visa import VisaTransport
+    from loadpull.core.registry import registry
+
+    cfg       = next(iter(bench.instruments.values()))
+    cls       = registry.resolve(cfg.driver)
+    read_term  = cfg.read_terminator  or getattr(cls, "READ_TERMINATOR",  None)
+    write_term = cfg.write_terminator or getattr(cls, "WRITE_TERMINATOR", None)
+
+    transport = VisaTransport(cfg.resource, cfg.timeout_s,
+                              read_terminator=read_term,
+                              write_terminator=write_term)
+    driver = HP437B(transport)
+    try:
+        driver.connect()
+    except Exception as e:
+        pytest.skip(f"HP437B not reachable at {cfg.resource}: {e}")
     yield driver
+    driver.disconnect()
 
 
 def test_identify(meter):
@@ -41,12 +58,12 @@ def test_check_errors_returns_list(meter):
 
 
 def test_clear_does_not_raise(meter):
-    """clear() sends CS without raising."""
+    """clear() sends *CLS without raising."""
     meter.clear()
 
 
 def test_measure_returns_float(meter):
-    """measure() returns a float (dBm reading at 1 GHz)."""
+    """measure() returns a float (dBm reading at 3 GHz)."""
     pwr = meter.measure(_TEST_FREQ_HZ)
     assert isinstance(pwr, float)
 

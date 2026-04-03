@@ -75,7 +75,7 @@ class NRP67T(PowerMeter):
     def measure(self, freq_hz: float) -> float:
         """Set frequency for cal-factor selection and return power in dBm."""
         self._t.write(f"SENS:FREQ {freq_hz}")
-        return float(self._t.query("READ?"))
+        return float(self._t.query("FETCH?"))
 
     def trigger(self) -> None:
         """Send an explicit trigger (switches to single-shot mode)."""

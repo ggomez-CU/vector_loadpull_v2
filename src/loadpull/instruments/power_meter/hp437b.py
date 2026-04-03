@@ -24,6 +24,8 @@ from loadpull.instruments.power_meter.interface import PowerMeter
 
 class HP437B(PowerMeter):
 
+    WRITE_TERMINATOR = ""   # HP437B uses EOI only — no newline
+
     def __init__(self, transport):
         super().__init__()
         self._t         = transport
@@ -33,6 +35,7 @@ class HP437B(PowerMeter):
 
     def connect(self) -> None:
         self._t.connect()
+        self._t.device_clear()
         self._connected = True
 
     def disconnect(self) -> None:
