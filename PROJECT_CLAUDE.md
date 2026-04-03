@@ -158,39 +158,49 @@ meter.trigger()                        # optional explicit trigger
 
 ## Bench YAML format
 
+All instruments use VISA resource strings. There is no `transport`, `host`, or
+`port` field — use `resource` only.
+
 ```yaml
 name: My Lab Bench
 
 instruments:
   vna:
     driver: ZVA
-    transport: socket       # socket or visa
-    host: 192.168.1.10
-    port: 5025
+    resource: "TCPIP0::192.168.1.10::inst0::INSTR"   # LAN (VXI-11)
     timeout_s: 10.0
+
+  source_tuner:
+    driver: FocusCCMT
+    resource: "TCPIP0::10.0.0.2::23::SOCKET"          # LAN raw socket
 
   drain_supply:
     driver: N6705C
-    transport: socket
-    host: 192.168.1.30
-    port: 5025
+    resource: "TCPIP0::192.168.1.30::5025::SOCKET"
     channel: 1              # multi-channel: each channel is a separate entry
 
   gate_supply:
     driver: N6705C
-    transport: socket
-    host: 192.168.1.30      # same host → runner shares the connection
-    port: 5025
+    resource: "TCPIP0::192.168.1.30::5025::SOCKET"    # same host, different channel
     channel: 2
 
   dmm:
     driver: K34400A
-    transport: visa
-    resource: "GPIB::22::INSTR"
+    resource: "GPIB1::22::INSTR"                      # GPIB (use board index, e.g. GPIB1)
+
+  output_meter:
+    driver: NRP67T
+    resource: "USB0::0x0AAD::0x0158::101117::INSTR"   # USB-TMC
 
 timing:
   seconds_per_point: 2.0    # used by preflight to estimate run duration
 ```
+
+**Resource string formats:**
+- LAN/VXI-11: `TCPIP0::<ip>::inst0::INSTR`
+- LAN raw socket: `TCPIP0::<ip>::<port>::SOCKET`
+- GPIB: `GPIB1::<address>::INSTR` (use the board index shown by `pyvisa.ResourceManager().list_resources()`)
+- USB-TMC: `USB0::<vid>::<pid>::<serial>::INSTR`
 
 Instrument names in the YAML must match parameter names in `run()` / `shutdown()`.
 
@@ -198,18 +208,30 @@ Instrument names in the YAML must match parameter names in `run()` / `shutdown()
 
 ## Running a test
 
+**Mock run** (no hardware — works from WSL or Windows):
 ```bash
-# Dry run with mock instruments (no hardware required)
 loadpull run tests/my_test.py --bench benches/my_bench.yaml --mock
+```
 
+**Real hardware** — must be run from **Windows Python**, not WSL, because USB
+and GPIB instruments require the Windows VISA runtime (`visa32.dll`). LAN-only
+benches work from either.
+
+```powershell
 # Real hardware — preflight prints report and asks to confirm
-loadpull run tests/my_test.py --bench benches/my_bench.yaml
+python -m loadpull run tests/my_test.py --bench benches/my_bench.yaml
 
 # Skip confirmation prompt
-loadpull run tests/my_test.py --bench benches/my_bench.yaml --force
+python -m loadpull run tests/my_test.py --bench benches/my_bench.yaml --force
 ```
 
 Output is written to `runs/<timestamp>_<test_name>/data.nc`.
+
+**Updating loadpull** after source changes (from the project folder):
+```bash
+pip install -e ../vector_loadpull_v2      # WSL venv
+python -m pip install -e ..\vector_loadpull_v2  # Windows
+```
 
 ---
 
