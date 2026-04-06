@@ -25,6 +25,7 @@ from loadpull.config.bench import load_bench
 from loadpull.config.schema import BenchConfig
 from loadpull.core.context import TestContext
 from loadpull.core.exceptions import (
+    AbortRequested,
     ConfigurationError,
     MissingInstrumentError,
     DriverInterfaceMismatchError,
@@ -38,6 +39,7 @@ from loadpull.core.results import (
     complete_manifest,
     consolidate_wal,
 )
+from loadpull.gui.backend import PlotBackend
 from loadpull.instruments.base import Instrument
 
 log = logging.getLogger("loadpull.runner")
@@ -311,11 +313,13 @@ def _connect_real_instruments(
 
         transport = connection_cache[addr]
 
-        # Construct driver — pass channel if declared
-        if cfg.channel is not None:
-            inst = cls(transport, channel=cfg.channel)
-        else:
-            inst = cls(transport)
+        # Construct driver — forward any declared optional fields as kwargs
+        kwargs = {}
+        if cfg.channel        is not None: kwargs["channel"]        = cfg.channel
+        if cfg.input_port     is not None: kwargs["input_port"]     = cfg.input_port
+        if cfg.output_port    is not None: kwargs["output_port"]    = cfg.output_port
+        if cfg.generator_port is not None: kwargs["generator_port"] = cfg.generator_port
+        inst = cls(transport, **kwargs)
 
         instruments[name] = inst
 
@@ -324,40 +328,59 @@ def _connect_real_instruments(
 
 # ── Main run entry point ──────────────────────────────────────────────────────
 
+def _make_mock_bench(required: dict[str, type]) -> BenchConfig:
+    """Build an in-memory BenchConfig for mock-only runs (no YAML needed).
+
+    Uses the interface class name as the driver key and a placeholder resource
+    string. Validation against the registry is skipped for synthetic benches.
+    """
+    from loadpull.config.schema import InstrumentConfig
+    instruments = {
+        name: InstrumentConfig(driver=iface.__name__, resource="MOCK::0")
+        for name, iface in required.items()
+    }
+    return BenchConfig(name="Mock Bench (no hardware)", instruments=instruments)
+
+
 def run_test(
     test_path:  str | Path,
-    bench_path: str | Path,
+    bench_path: str | Path | None,
     runs_dir:   Path,
     mock:       bool = False,
     force:      bool = False,
+    backend:    PlotBackend | None = None,
 ) -> None:
     """Load, preflight, and execute a test script.
 
     Args:
         test_path:  Path to the test .py file.
-        bench_path: Path to the bench YAML file.
+        bench_path: Path to the bench YAML file. May be None when mock=True,
+                    in which case a synthetic bench is built from the test
+                    script's annotations.
         runs_dir:   Directory where run subdirectories are created.
         mock:       If True, use mock instruments (no hardware).
         force:      If True, skip preflight confirmation prompt.
     """
-    test_path  = Path(test_path).resolve()
-    bench_path = Path(bench_path).resolve()
+    test_path = Path(test_path).resolve()
 
     # ── Load ──────────────────────────────────────────────────────────────────
-    bench  = load_bench(bench_path)
-    module = load_test(test_path)
+    module   = load_test(test_path)
     check_annotations(module)
     required = get_required_instruments(module)
 
-    # ── Validate ──────────────────────────────────────────────────────────────
-    _validate_against_bench(required, bench)
+    if mock and bench_path is None:
+        bench = _make_mock_bench(required)
+    else:
+        bench = load_bench(Path(bench_path).resolve())
+        # ── Validate ──────────────────────────────────────────────────────────
+        _validate_against_bench(required, bench)
 
     # ── Preflight dry-run ─────────────────────────────────────────────────────
     mocks          = _build_mock_instruments(required, bench)
     shutdown_lines = _dry_run_shutdown(module, mocks)
     point_count    = _estimate_points(module, mocks)
 
-    # ── Create run directory ──────────────────────────────────────────────────
+    # ── Compute run directory path (mkdir deferred until confirmed) ───────────
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     test_name = getattr(getattr(module, "METADATA", {}), "get",
                         lambda k, d: d)("name", test_path.stem)
@@ -366,22 +389,51 @@ def run_test(
 
     slug    = test_path.stem
     run_dir = runs_dir / f"{timestamp}_{slug}"
-    run_dir.mkdir(parents=True, exist_ok=True)
+    plots   = getattr(module, "PLOTS", [])
 
-    # ── Print report ──────────────────────────────────────────────────────────
-    _print_preflight_report(
-        module, bench, required, shutdown_lines,
-        point_count, run_dir, mock,
-    )
-
-    if not force:
-        answer = input("  Proceed? [y/n]: ").strip().lower()
-        if answer != "y":
+    # ── Confirm ───────────────────────────────────────────────────────────────
+    if backend is not None:
+        spp      = bench.timing.seconds_per_point
+        est_secs = point_count * spp
+        est_str  = f"~{int(est_secs)}s" if est_secs < 120 else f"~{est_secs/60:.1f} min"
+        info = {
+            "test_name":        test_name,
+            "bench_name":       bench.name,
+            "mock":             mock,
+            "instruments": [
+                {"name": n,
+                 "driver":  bench.instruments[n].driver,
+                 "address": bench.instruments[n].address_with_channel()}
+                for n in required
+            ],
+            "shutdown_lines":    shutdown_lines,
+            "point_count":       point_count,
+            "estimated_str":     est_str,
+            "seconds_per_point": spp,
+            "run_dir":           str(run_dir),
+        }
+        confirmed = backend.await_confirmation(info, plots)
+        if not confirmed:
             print("  Aborted.")
-            run_dir.rmdir()
             return
+    else:
+        _print_preflight_report(
+            module, bench, required, shutdown_lines,
+            point_count, run_dir, mock,
+        )
+        if not force:
+            answer = input("  Proceed? [y/n]: ").strip().lower()
+            if answer != "y":
+                print("  Aborted.")
+                return
 
     print()
+
+    # ── Create run directory and start backend ────────────────────────────────
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    if backend is not None:
+        backend.start(run_dir / "wal.jsonl")
 
     # ── Write manifest ────────────────────────────────────────────────────────
     write_manifest(
@@ -409,7 +461,9 @@ def run_test(
     writer       = ResultWriter(run_dir)
     consolidator = ConsolidationThread(run_dir, interval_s=60.0)
     cal_store    = CalStore(run_dir.parent.parent / "calfiles")
-    ctx          = TestContext(writer=writer, cal_store=cal_store, run_dir=run_dir)
+    should_abort = (lambda: backend.is_aborted) if backend is not None else None
+    ctx          = TestContext(writer=writer, cal_store=cal_store, run_dir=run_dir,
+                               should_abort=should_abort)
 
     consolidator.start()
 
@@ -426,12 +480,15 @@ def run_test(
         module.run(**run_kwargs)
         print()
 
+    except AbortRequested:
+        print("\n  Aborted by user.")
+
     except Exception as e:
         print(f"\n  ERROR: {type(e).__name__}: {e}")
         log.error("run() raised %s: %s", type(e).__name__, e)
 
     finally:
-        # Always runs — clean exit or crash
+        # Always runs — clean exit, crash, or abort
         print("  Shutdown...")
         shutdown_kwargs = {name: instruments[name] for name in shutdown_params}
         try:
@@ -456,6 +513,10 @@ def run_test(
         # Verify and clean up WAL
         manifest_count = count
         complete_manifest(run_dir, manifest_count)
+        # Notify backend before WAL deletion so it can cache final records
+        if backend is not None:
+            backend.notify_complete()
+
         wal_path = run_dir / "wal.jsonl"
         if wal_path.exists():
             wal_path.unlink()
@@ -465,3 +526,7 @@ def run_test(
         print()
         print(f"  Done. Results: {run_dir}")
         print("═" * 55)
+
+    if backend is not None:
+        input("\n  Plot window open — press Enter to exit...")
+        backend.stop()

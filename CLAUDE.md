@@ -14,6 +14,25 @@ Never modify it. Use it to understand intent only.
 - GUI framework TBD — do not hardcode GUI dependencies early
 - One module at a time — do not build ahead of approval
 
+## GUI Architecture Rules
+The runner and the GUI must remain fully decoupled. The goal is that swapping
+the GUI framework (e.g. Dash → Qt → Textual) requires only replacing one class,
+with zero changes to the runner or TestContext.
+
+Rules:
+- The runner never imports any GUI framework directly (no `dash`, `PySide6`, etc.)
+- The runner depends only on a `PlotBackend` protocol defined in `gui/backend.py`
+- The `PlotBackend` protocol exposes exactly four things:
+    - `start(wal_path: Path) -> None`   — launch the backend
+    - `stop() -> None`                  — clean shutdown
+    - `notify_complete() -> None`       — signal that the test has finished
+    - `is_aborted: bool`                — property the runner polls to stop the test
+- The WAL file is the sole data channel between the runner and the GUI.
+  The backend reads it; the runner writes it. No other shared state.
+- Each GUI implementation lives in its own submodule (e.g. `gui/dash_backend.py`)
+  and registers itself by implementing `PlotBackend`
+- `TestContext` receives a `PlotBackend | None` — never a concrete GUI type
+
 ## Instrument Rules
 - NEVER import, call, or execute any code using `pyvisa` or any
   real instrument communication (GPIB, VISA, USB, LAN). This is a hard stop.

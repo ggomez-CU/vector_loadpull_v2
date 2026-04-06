@@ -72,3 +72,13 @@ class CalFileNotFoundError(CalError):
 
 class CalFitError(CalError):
     """Model fitting failed during cal generation."""
+
+
+# ── Run-time errors ───────────────────────────────────────────────────────────
+
+class AbortRequested(LoadPullError):
+    """Raised by ctx.record() when the user clicks Abort in the GUI.
+
+    The runner catches this in its finally block and proceeds with the
+    normal shutdown sequence.
+    """

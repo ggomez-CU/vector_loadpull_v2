@@ -21,6 +21,11 @@ class InstrumentConfig(BaseModel):
     # Multi-channel supply fields
     channel: int | None = None
 
+    # VNA port assignments
+    input_port:     int | None = None   # port the DUT input is connected to
+    output_port:    int | None = None   # port the DUT output is connected to
+    generator_port: int | None = None   # port that drives the stimulus (defaults to input_port)
+
     # Custom transport terminators (non-SCPI instruments, e.g. Focus CCMT)
     read_terminator:  str | None = None
     write_terminator: str | None = None

@@ -129,14 +129,25 @@ def init(
 
 @app.command()
 def run(
-    test_file:  str  = typer.Argument(..., help="Path to test script (.py)"),
-    bench:      str  = typer.Option(...,   "--bench", "-b", help="Path to bench YAML"),
-    mock:       bool = typer.Option(False, "--mock",        help="Use mock instruments (no hardware)"),
-    force:      bool = typer.Option(False, "--force", "-f", help="Skip preflight confirmation"),
-    runs_dir:   str  = typer.Option("runs", "--runs-dir",   help="Directory for run output"),
+    test_file:  str        = typer.Argument(...,  help="Path to test script (.py)"),
+    bench:      str | None = typer.Option(None,   "--bench", "-b", help="Path to bench YAML (not required with --mock)"),
+    mock:       bool       = typer.Option(False,  "--mock",        help="Use mock instruments (no hardware)"),
+    force:      bool       = typer.Option(False,  "--force", "-f", help="Skip preflight confirmation"),
+    runs_dir:   str        = typer.Option("runs", "--runs-dir",    help="Directory for run output"),
+    gui:        bool       = typer.Option(False,  "--gui",         help="Open live plot in browser"),
+    verbose:    bool       = typer.Option(False,  "--verbose", "-v", help="Show server logs (GUI mode)"),
 ):
     """Run a test script against a bench."""
+    if bench is None and not mock:
+        typer.echo("Error: --bench is required unless --mock is set.", err=True)
+        raise typer.Exit(1)
+
     from loadpull.core.runner import run_test
+
+    backend = None
+    if gui:
+        from loadpull.gui.dash_backend import DashBackend
+        backend = DashBackend(verbose=verbose)
 
     try:
         run_test(
@@ -145,6 +156,7 @@ def run(
             runs_dir   = Path(runs_dir).resolve(),
             mock       = mock,
             force      = force,
+            backend    = backend,
         )
     except Exception as e:
         typer.echo(f"\nError: {e}", err=True)

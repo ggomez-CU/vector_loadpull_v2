@@ -23,10 +23,20 @@ from loadpull.core.registry import registry
 
 class ZVA(VNA):
 
-    def __init__(self, transport, channel: int = 1):
+    def __init__(
+        self,
+        transport,
+        channel:        int      = 1,
+        input_port:     int      = 1,
+        output_port:    int      = 2,
+        generator_port: int | None = None,
+    ):
         super().__init__()
-        self._t       = transport
-        self._channel = channel
+        self._t              = transport
+        self._channel        = channel
+        self._input_port     = input_port
+        self._output_port    = output_port
+        self._generator_port = generator_port if generator_port is not None else input_port
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -64,8 +74,8 @@ class ZVA(VNA):
     # ── Configuration ─────────────────────────────────────────────────────────
 
     def set_power(self, dbm: float) -> None:
-        """Set source power on channel port 1."""
-        self._t.write(f"SOUR{self._channel}:POW {dbm}")
+        """Set source power on the generator port."""
+        self._t.write(f"SOUR{self._channel}:POW:PORT{self._generator_port} {dbm}")
 
     def set_rf_output(self, enabled: bool) -> None:
         """Enable or disable all RF outputs."""
@@ -118,13 +128,16 @@ class ZVA(VNA):
             self._t.write(f"CALC{ch}:PAR:SDEF '{name}', '{name}'")
 
     def _setup_wave_traces(self) -> None:
-        """Set up a1, b1, a2, b2 wave quantity traces (port 1 source)."""
-        ch = self._channel
+        """Set up a_in, b_in, a_out, b_out wave quantity traces."""
+        ch  = self._channel
+        ip  = self._input_port
+        op  = self._output_port
+        gp  = self._generator_port
         self._t.write(f"CALC{ch}:PAR:DEL:ALL")
-        self._t.write(f"CALC{ch}:PAR:SDEF 'a1', 'A1D1'")
-        self._t.write(f"CALC{ch}:PAR:SDEF 'b1', 'B1D1'")
-        self._t.write(f"CALC{ch}:PAR:SDEF 'a2', 'A2D1'")
-        self._t.write(f"CALC{ch}:PAR:SDEF 'b2', 'B2D1'")
+        self._t.write(f"CALC{ch}:PAR:SDEF 'a_in',  'A{ip}D{gp}'")
+        self._t.write(f"CALC{ch}:PAR:SDEF 'b_in',  'B{ip}D{gp}'")
+        self._t.write(f"CALC{ch}:PAR:SDEF 'a_out', 'A{op}D{gp}'")
+        self._t.write(f"CALC{ch}:PAR:SDEF 'b_out', 'B{op}D{gp}'")
 
     # ── Sweep mode ────────────────────────────────────────────────────────────
 
@@ -158,10 +171,10 @@ class ZVA(VNA):
         freq_hz = self._fetch_freq_axis()
         return WaveParams(
             freq_hz = freq_hz,
-            a1      = self._fetch_trace_complex("a1"),
-            b1      = self._fetch_trace_complex("b1"),
-            a2      = self._fetch_trace_complex("a2"),
-            b2      = self._fetch_trace_complex("b2"),
+            a1      = self._fetch_trace_complex("a_in"),
+            b1      = self._fetch_trace_complex("b_in"),
+            a2      = self._fetch_trace_complex("a_out"),
+            b2      = self._fetch_trace_complex("b_out"),
         )
 
     # ── Single-point mode ─────────────────────────────────────────────────────
@@ -184,10 +197,10 @@ class ZVA(VNA):
         self._trigger_sweep()
         return WaveParams(
             freq_hz = freq_hz,
-            a1      = complex(self._fetch_trace_complex("a1")[0]),
-            b1      = complex(self._fetch_trace_complex("b1")[0]),
-            a2      = complex(self._fetch_trace_complex("a2")[0]),
-            b2      = complex(self._fetch_trace_complex("b2")[0]),
+            a1      = complex(self._fetch_trace_complex("a_in")[0]),
+            b1      = complex(self._fetch_trace_complex("b_in")[0]),
+            a2      = complex(self._fetch_trace_complex("a_out")[0]),
+            b2      = complex(self._fetch_trace_complex("b_out")[0]),
         )
 
 

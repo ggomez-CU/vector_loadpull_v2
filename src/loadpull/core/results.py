@@ -141,7 +141,7 @@ def consolidate_wal(run_dir: Path) -> int:
         data_vars = {}
         for key in keys:
             values = [row.get(key, float("nan")) for row in rows]
-            data_vars[f"{group}__{key}"] = xr.Variable("index", values)
+            data_vars[f"{group}__{key}"] = xr.Variable(f"{group}__index", values)
         datasets[group] = xr.Dataset(data_vars)
 
     combined = xr.merge(list(datasets.values()))

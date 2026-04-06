@@ -12,7 +12,7 @@ Provides:
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -21,7 +21,6 @@ import numpy as np
 if TYPE_CHECKING:
     from loadpull.core.results import ResultWriter
     from loadpull.cal.cal_store import CalStore
-    from loadpull.gui.live_plot import LivePlotWindow
 
 
 # ── Logging sub-object ────────────────────────────────────────────────────────
@@ -76,15 +75,11 @@ class _Cal:
 # ── Plot sub-object ───────────────────────────────────────────────────────────
 
 class _Plot:
-    """ctx.plot — live plot control."""
-
-    def __init__(self, window: LivePlotWindow | None):
-        self._window = window
+    """ctx.plot — live plot control (no-op stub; layout switching is handled
+    by the 'group' field in the plot spec rather than a runtime switch)."""
 
     def switch(self, layout_name: str) -> None:
-        """Switch the live plot to a named layout defined in PLOTS."""
-        if self._window is not None:
-            self._window.switch_layout(layout_name)
+        pass
 
 
 # ── Sweep helper ──────────────────────────────────────────────────────────────
@@ -124,19 +119,20 @@ class TestContext:
 
     def __init__(
         self,
-        writer:    ResultWriter,
-        cal_store: CalStore,
-        run_dir:   Path,
-        plot_window: LivePlotWindow | None = None,
+        writer:       ResultWriter,
+        cal_store:    CalStore,
+        run_dir:      Path,
+        should_abort: Callable[[], bool] | None = None,
     ):
-        self._writer      = writer
-        self._run_dir     = run_dir
-        self._total_sweep = 0
-        self._sweep_index = 0
+        self._writer       = writer
+        self._run_dir      = run_dir
+        self._should_abort = should_abort
+        self._total_sweep  = 0
+        self._sweep_index  = 0
 
         self.log  = _Log(logging.getLogger("loadpull.test"))
         self.cal  = _Cal(cal_store)
-        self.plot = _Plot(plot_window)
+        self.plot = _Plot()
 
     # ── Results ───────────────────────────────────────────────────────────────
 
@@ -149,9 +145,15 @@ class TestContext:
             **kwargs: Measurement values. Complex values are accepted and
                       will be split into real/imag pairs in the WAL.
 
+        Raises:
+            AbortRequested: if the user has clicked Abort in the GUI.
+
         Example:
             ctx.record("sparams", freq_hz=5e9, S11=sp.s11, S21=sp.s21)
         """
+        if self._should_abort is not None and self._should_abort():
+            from loadpull.core.exceptions import AbortRequested
+            raise AbortRequested("Aborted by user")
         self._writer.write(group, kwargs)
 
     # ── Sweep ─────────────────────────────────────────────────────────────────
