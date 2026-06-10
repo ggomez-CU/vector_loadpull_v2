@@ -1,10 +1,11 @@
 {
-    "_description": "Stuck tuner — move_to succeeds but get_position always returns (0, 0). Simulates a motor that accepts commands but does not move.",
+    "_description": "Stuck tuner — move_to succeeds but get_position always returns (0, 0, 0). Simulates a motor that accepts commands but does not move.",
     "identify": "FocusTuner,mock-serial,mock-fw",
     "limits": {
-        "x_min": 0.0, "x_max": 5900.0,
-        "y_min": 0.0, "y_max": 8780.0
+        "x_max":      5900.0,
+        "y_low_max":  8780.0,
+        "y_high_max": 8780.0
     },
     "stuck": true,
-    "stuck_position": {"x": 0.0, "y": 0.0}
+    "stuck_position": {"x": 0.0, "y_low": 0.0, "y_high": 0.0}
 }

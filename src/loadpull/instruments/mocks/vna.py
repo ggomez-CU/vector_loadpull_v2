@@ -20,6 +20,17 @@ from loadpull.instruments.vna.interface import VNA, SParams, WaveParams
 _FIXTURES = Path(__file__).parent / "fixtures"
 
 
+class _MockTransport:
+    """No-op transport stub so scripts that call vna._t.write() / query()
+    directly still work during preflight dry-runs."""
+
+    def write(self, cmd: str) -> None:
+        pass
+
+    def query(self, cmd: str) -> str:
+        return "1"
+
+
 class MockVNA(MockInstrument, VNA):
 
     def __init__(self, fixture: str = "vna_good"):
@@ -30,6 +41,7 @@ class MockVNA(MockInstrument, VNA):
         object.__setattr__(self, "_rf_on", False)
         object.__setattr__(self, "_power_dbm", -10.0)
         object.__setattr__(self, "_ifbw_hz", 1000.0)
+        object.__setattr__(self, "_t", _MockTransport())
 
     # ── Base Instrument ───────────────────────────────────────────────────────
 
@@ -68,6 +80,19 @@ class MockVNA(MockInstrument, VNA):
         object.__setattr__(self, "_rf_on", enabled)
         object.__setattr__(self, "_state", "rf_on" if enabled else "rf_off")
 
+    # ── Configuration (continued) ────────────────────────────────────────────
+
+    def set_cw(self, freq_hz: float) -> None:
+        pass  # no-op in mock — CW hold has no meaningful state to track
+
+    # ── Trace management (no-ops in mock) ────────────────────────────────────
+
+    def init_wave_traces(self)   -> None: pass
+    def init_sparam_traces(self) -> None: pass
+    def remove_wave_traces(self) -> None: pass
+    def remove_sparam_traces(self) -> None: pass
+    def clear_traces(self)       -> None: pass
+
     # ── State guard ───────────────────────────────────────────────────────────
 
     def _assert_rf_on(self) -> None:
@@ -100,12 +125,15 @@ class MockVNA(MockInstrument, VNA):
     def _build_sparams_sweep(self, start_hz, stop_hz, points) -> SParams:
         d = object.__getattribute__(self, "_fixture")["sparams_sweep"]
         freq = np.linspace(start_hz, stop_hz, points)
+        def _tile(key_r, key_i):
+            arr = np.array(d[key_r]) + 1j * np.array(d[key_i])
+            return np.resize(arr, points)
         return SParams(
             freq_hz = freq,
-            s11     = np.array(d["s11_real"]) + 1j * np.array(d["s11_imag"]),
-            s21     = np.array(d["s21_real"]) + 1j * np.array(d["s21_imag"]),
-            s12     = np.array(d["s12_real"]) + 1j * np.array(d["s12_imag"]),
-            s22     = np.array(d["s22_real"]) + 1j * np.array(d["s22_imag"]),
+            s11     = _tile("s11_real", "s11_imag"),
+            s21     = _tile("s21_real", "s21_imag"),
+            s12     = _tile("s12_real", "s12_imag"),
+            s22     = _tile("s22_real", "s22_imag"),
         )
 
     def _build_waves_single(self) -> WaveParams:
@@ -121,15 +149,45 @@ class MockVNA(MockInstrument, VNA):
     def _build_waves_sweep(self, start_hz, stop_hz, points) -> WaveParams:
         d = object.__getattribute__(self, "_fixture")["waves_sweep"]
         freq = np.linspace(start_hz, stop_hz, points)
+        def _tile(key_r, key_i):
+            arr = np.array(d[key_r]) + 1j * np.array(d[key_i])
+            return np.resize(arr, points)
         return WaveParams(
             freq_hz = freq,
-            a1      = np.array(d["a1_real"]) + 1j * np.array(d["a1_imag"]),
-            b1      = np.array(d["b1_real"]) + 1j * np.array(d["b1_imag"]),
-            a2      = np.array(d["a2_real"]) + 1j * np.array(d["a2_imag"]),
-            b2      = np.array(d["b2_real"]) + 1j * np.array(d["b2_imag"]),
+            a1      = _tile("a1_real", "a1_imag"),
+            b1      = _tile("b1_real", "b1_imag"),
+            a2      = _tile("a2_real", "a2_imag"),
+            b2      = _tile("b2_real", "b2_imag"),
         )
 
     # ── Measurements ──────────────────────────────────────────────────────────
+
+    def measure_input_power_dbm(self, freq_hz: float) -> float:
+        self._assert_rf_on()
+        self._check_timeout_fixture("measure_input_power_dbm")
+        w = self._build_waves_single()
+        return 20.0 * float(np.log10(abs(w.a1) + 1e-300)) + 30.0
+
+    def measure_output_power_dbm(self, freq_hz: float) -> float:
+        self._assert_rf_on()
+        self._check_timeout_fixture("measure_output_power_dbm")
+        w = self._build_waves_single()
+        return 20.0 * float(np.log10(abs(w.b2) + 1e-300)) + 30.0
+
+    def measure_reflected_input_power_dbm(self, freq_hz: float) -> float:
+        self._assert_rf_on()
+        self._check_timeout_fixture("measure_reflected_input_power_dbm")
+        w = self._build_waves_single()
+        return 20.0 * float(np.log10(abs(w.b1) + 1e-300)) + 30.0
+
+    def measure_incident_output_power_dbm(self, freq_hz: float) -> float:
+        self._assert_rf_on()
+        self._check_timeout_fixture("measure_incident_output_power_dbm")
+        w = self._build_waves_single()
+        return 20.0 * float(np.log10(abs(w.a2) + 1e-300)) + 30.0
+
+    def get_source_attenuation_db(self, port: int | None = None) -> float:
+        return 0.0
 
     def measure_sparams(self, freq_hz: float) -> SParams:
         self._assert_rf_on()

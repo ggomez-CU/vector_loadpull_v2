@@ -113,6 +113,51 @@ def test_basic_run_creates_output(tmp_path):
     assert not (run_dir / "wal.jsonl").exists()      # cleaned up on success
 
 
+def test_manifest_records_test_source_snapshot(tmp_path):
+    bench = write_yaml(tmp_path, "bench.yaml", """
+        name: Test Bench
+        instruments:
+          vna:
+            driver: MockVNA
+            resource: "TCPIP0::127.0.0.1::9999::SOCKET"
+        timing:
+          seconds_per_point: 0.0
+    """)
+
+    test = write_test(tmp_path, """
+        from loadpull import TestContext
+        from loadpull.instruments.vna.interface import VNA
+
+        METADATA = {"name": "Snapshot Test"}
+
+        def run(ctx: TestContext, vna: VNA):
+            vna.set_rf_output(True)
+            ctx.record("test", x=1.0)
+
+        def shutdown(vna: VNA):
+            vna.set_rf_output(False)
+    """)
+    original_source = test.read_text()
+
+    runs_dir = tmp_path / "runs"
+    runs_dir.mkdir()
+
+    run_test(test, bench, runs_dir, mock=True, force=True)
+
+    run_dir  = list(runs_dir.iterdir())[0]
+    manifest = json.loads((run_dir / "manifest.json").read_text())
+    assert manifest["test_source"] == "test_source.py"
+
+    snapshot_path = run_dir / "test_source.py"
+    assert snapshot_path.exists()
+    assert snapshot_path.read_text() == original_source
+
+    # Editing the original test script after the run must not affect the
+    # snapshot already saved with this run's manifest.
+    test.write_text(original_source + "\n# edited after run\n")
+    assert snapshot_path.read_text() == original_source
+
+
 def test_manifest_complete_on_success(tmp_path):
     bench = write_yaml(tmp_path, "bench.yaml", """
         name: Test Bench

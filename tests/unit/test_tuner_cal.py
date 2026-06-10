@@ -101,8 +101,8 @@ def test_solve_clamps_to_bounds():
     # Request magnitude > peak — should clamp y to y_max
     target   = 0.99 + 0.0j
     position = _solve_motor_position(target, model)
-    assert position.y <= model.y_bounds[1]
-    assert position.y >= model.y_bounds[0]
+    assert position.y_low <= model.y_bounds[1]
+    assert position.y_low >= model.y_bounds[0]
     assert position.x <= model.x_bounds[1]
     assert position.x >= model.x_bounds[0]
 
@@ -111,14 +111,14 @@ def test_solve_zero_gamma_gives_zero_y():
     model    = _make_freq_model()
     target   = 0.0 + 0.0j
     position = _solve_motor_position(target, model)
-    assert position.y == pytest.approx(0.0, abs=1.0)
+    assert position.y_low == pytest.approx(0.0, abs=1.0)
 
 
 def test_solve_peak_gamma_gives_y_peak():
     model    = _make_freq_model(gamma_peak=0.9, y_peak=8000.0)
     target   = 0.9 + 0.0j   # exactly peak magnitude
     position = _solve_motor_position(target, model)
-    assert position.y == pytest.approx(8000.0, rel=0.05)
+    assert position.y_low == pytest.approx(8000.0, rel=0.05)
 
 
 def test_solve_phase_is_monotone_with_x():
@@ -198,7 +198,7 @@ def test_to_motor_position_within_bounds():
     cal      = TunerCal.from_dict(_sample_cal_dict())
     position = cal.to_motor_position(gamma=0.6 + 0.2j, freq_hz=5e9)
     assert 0.0 <= position.x <= 5900.0
-    assert 0.0 <= position.y <= 8000.0
+    assert 0.0 <= position.y_low <= 8000.0   # y_axis == "y_low" in sample dict
 
 
 # ── fit_tuner_cal ─────────────────────────────────────────────────────────────
@@ -259,7 +259,7 @@ def test_fit_result_loadable_as_tuner_cal():
     pos    = cal.to_motor_position(0.5 + 0.0j, freq_hz=5e9)
     assert isinstance(pos, TunerPosition)
     assert 0.0 <= pos.x <= 5900.0
-    assert 0.0 <= pos.y <= 8000.0
+    assert 0.0 <= pos.y_low <= 8000.0   # fit_tuner_cal defaults to "y_low"
 
 
 def test_fit_empty_points_raises():

@@ -18,18 +18,27 @@ from loadpull.instruments.base import Instrument
 
 @dataclass
 class TunerPosition:
-    """Motor position in tuner-native units (float steps)."""
-    x: float
-    y: float
+    """Motor position in tuner-native units (float steps).
+
+    Three-axis position for Focus CCMT tuners:
+      x:      A1 — probe insertion depth (controls |Γ|)
+      y_low:  A2 — below-cutoff carriage (controls phase at low frequencies)
+      y_high: A3 — above-cutoff carriage (controls phase at high frequencies)
+    """
+    x:      float
+    y_low:  float
+    y_high: float
 
 
 @dataclass
 class TunerLimits:
     """Valid motor position range for this tuner."""
-    x_min: float
-    x_max: float
-    y_min: float
-    y_max: float
+    x_min:      float
+    x_max:      float
+    y_low_min:  float
+    y_low_max:  float
+    y_high_min: float
+    y_high_max: float
 
 
 class Tuner(Instrument):

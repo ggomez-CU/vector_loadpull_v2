@@ -45,21 +45,23 @@ def test_identify(tuner):
 
 
 def test_get_position_returns_tuner_position(tuner):
-    """get_position() returns a TunerPosition with numeric x and y."""
+    """get_position() returns a TunerPosition with numeric x, y_low, y_high."""
     from loadpull.instruments.tuner.interface import TunerPosition
     pos = tuner.get_position()
     assert isinstance(pos, TunerPosition)
-    assert isinstance(pos.x, float)
-    assert isinstance(pos.y, float)
+    assert isinstance(pos.x,      float)
+    assert isinstance(pos.y_low,  float)
+    assert isinstance(pos.y_high, float)
 
 
 def test_get_limits_returns_tuner_limits(tuner):
-    """get_limits() returns a TunerLimits with a valid range."""
+    """get_limits() returns a TunerLimits with valid ranges for all three axes."""
     from loadpull.instruments.tuner.interface import TunerLimits
     lim = tuner.get_limits()
     assert isinstance(lim, TunerLimits)
-    assert lim.x_min < lim.x_max
-    assert lim.y_min < lim.y_max
+    assert lim.x_min      < lim.x_max
+    assert lim.y_low_min  < lim.y_low_max
+    assert lim.y_high_min < lim.y_high_max
 
 
 def test_check_errors_returns_list(tuner):
@@ -71,17 +73,19 @@ def test_check_errors_returns_list(tuner):
 def test_move_to_current_position(tuner):
     """move_to() with the current position does not raise."""
     pos = tuner.get_position()
-    tuner.move_to(pos, wait=True)
+    tuner.move_to(pos, wait=True)  # no-op move — position unchanged
 
 
 def test_move_to_midrange_does_not_raise(tuner):
     """move_to() a mid-range position completes without error."""
     from loadpull.instruments.tuner.interface import TunerPosition
     lim    = tuner.get_limits()
+    # Move y_low to mid-range; y_high stays at 0 (only one carriage active at a time)
     target = TunerPosition(
-        x=(lim.x_min + lim.x_max) / 2,
-        y=(lim.y_min + lim.y_max) / 2,
+        x      = (lim.x_min + lim.x_max) / 2,
+        y_low  = (lim.y_low_min + lim.y_low_max) / 2,
+        y_high = 0.0,
     )
     tuner.move_to(target, wait=True)
     # Return to home so the tuner is in a known state
-    tuner.move_to(TunerPosition(x=0.0, y=0.0), wait=True)
+    tuner.move_to(TunerPosition(x=0.0, y_low=0.0, y_high=0.0), wait=True)

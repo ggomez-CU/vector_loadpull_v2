@@ -112,6 +112,11 @@ def init(
         "    gate_supply.set_output(False)\n"
     )
 
+    # Copy PROJECT_CLAUDE.md → CLAUDE.md so Claude has context in the project folder
+    src_claude = Path(__file__).parent.parent.parent / "PROJECT_CLAUDE.md"
+    if src_claude.exists():
+        shutil.copy(src_claude, project / "CLAUDE.md")
+
     typer.echo(f"\nCreated project: {project}")
     typer.echo(f"\n  {name}/")
     typer.echo(f"    loadpull.yaml")
@@ -119,6 +124,8 @@ def init(
     typer.echo(f"    tests/example_test.py")
     typer.echo(f"    calfiles/")
     typer.echo(f"    runs/")
+    if src_claude.exists():
+        typer.echo(f"    CLAUDE.md")
     typer.echo(f"\nNext steps:")
     typer.echo(f"  cd {name}")
     typer.echo(f"  Edit benches/example_bench.yaml with your instrument addresses")

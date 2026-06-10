@@ -30,9 +30,10 @@ PLOTS = [
         "y":     ["gamma_mag"],
     },
     {
-        "title": "Gamma (Smith)",
-        "type":  "smith",
-        "data":  "gamma",
+        "title":  "Gamma (Smith)",
+        "type":   "smith",
+        "data":   "gamma",
+        "domain": "gamma",
     },
 ]
 
@@ -41,7 +42,11 @@ PLOTS = [
 # Frequencies to calibrate at
 CAL_FREQUENCIES = [1e9, 2e9, 3e9, 4e9, 5e9, 6e9]
 
-# Y sweep (magnitude)
+# Slabline cutoff frequency — below this use A2 (y_low), above use A3 (y_high).
+# Set to match the physical tuner (check the Focus datasheet for your model).
+CUTOFF_FREQ_HZ = 4e9
+
+# Y sweep (magnitude) — same range applies to both y_low and y_high axes
 Y_START   = 6000.0
 Y_STOP    = 8655.0
 Y_STEP    = 200.0
@@ -63,10 +68,10 @@ def run(ctx: TestContext, vna: VNA, source_tuner: Tuner):
     vna.set_power(RF_POWER)
     vna.set_rf_output(True)
 
-    # Anchor measurement at (0, 0) per frequency to get z_f
+    # Anchor measurement at home position per frequency to get z_f
     anchors: dict[float, complex] = {}
     for freq in CAL_FREQUENCIES:
-        source_tuner.move_to(TunerPosition(x=0.0, y=0.0))
+        source_tuner.move_to(TunerPosition(x=0.0, y_low=0.0, y_high=0.0))
         time.sleep(SETTLE_S)
         sp = vna.measure_sparams(freq)
         anchors[freq] = sp.s11   # gamma_50 at open position
@@ -79,11 +84,18 @@ def run(ctx: TestContext, vna: VNA, source_tuner: Tuner):
         y += Y_STEP
 
     for freq in CAL_FREQUENCIES:
-        z_f = _gamma_to_z(anchors[freq])
+        z_f    = _gamma_to_z(anchors[freq])
+        y_axis = "y_low" if freq <= CUTOFF_FREQ_HZ else "y_high"
 
         for y_pos in y_positions:
             for x_pos in X_POSITIONS:
-                source_tuner.move_to(TunerPosition(x=x_pos, y=y_pos))
+                # Only move the active carriage; park the other at 0
+                if y_axis == "y_low":
+                    pos = TunerPosition(x=x_pos, y_low=y_pos, y_high=0.0)
+                else:
+                    pos = TunerPosition(x=x_pos, y_low=0.0, y_high=y_pos)
+
+                source_tuner.move_to(pos)
                 time.sleep(SETTLE_S)
 
                 sp       = vna.measure_sparams(freq)
@@ -91,10 +103,11 @@ def run(ctx: TestContext, vna: VNA, source_tuner: Tuner):
                 gamma_f  = _normalize_gamma(gamma_50, z_f)
 
                 ctx.record("cal_points",
-                    freq_hz   = freq,
-                    x_pos     = x_pos,
-                    y_pos     = y_pos,
-                    gamma_mag = abs(gamma_f),
+                    freq_hz    = freq,
+                    x_pos      = x_pos,
+                    y_pos      = y_pos,
+                    y_axis     = y_axis,
+                    gamma_mag  = abs(gamma_f),
                     gamma_real = gamma_f.real,
                     gamma_imag = gamma_f.imag,
                 )
@@ -103,6 +116,7 @@ def run(ctx: TestContext, vna: VNA, source_tuner: Tuner):
                     freq_hz = freq,
                     x       = x_pos,
                     y       = y_pos,
+                    y_axis  = y_axis,
                     gamma   = gamma_f,
                     z_f     = z_f,
                 )

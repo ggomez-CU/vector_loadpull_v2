@@ -203,6 +203,8 @@ def _dry_run_shutdown(
 
 def _estimate_points(module: ModuleType, mocks: dict[str, Instrument]) -> int:
     """Dry-run run() with a counting context to estimate total record() calls."""
+    import contextlib
+    from unittest.mock import patch, MagicMock
     from loadpull.cal.cal_store import CalStore
 
     class _CountingWriter:
@@ -210,6 +212,8 @@ def _estimate_points(module: ModuleType, mocks: dict[str, Instrument]) -> int:
             self.count = 0
         def write(self, group, data):
             self.count += 1
+        def write_reset(self):
+            pass
 
     writer    = _CountingWriter()
     cal_store = CalStore(Path("."))  # dummy path for dry-run
@@ -222,18 +226,100 @@ def _estimate_points(module: ModuleType, mocks: dict[str, Instrument]) -> int:
     if has_ctx:
         kwargs["ctx"] = ctx
 
+    # Mock cal load to return a dummy object — avoids CalFileNotFoundError
+    # when the script calls ctx.cal.load() before any records are made.
+    mock_cal = MagicMock()
+    mock_cal.meter_to_dut_plane.return_value = 0.0
+    mock_cal.coupling_factor_db.return_value = 0.0
+
+    # Mock Touchstone in the test module if it imports it — avoids
+    # FileNotFoundError when the S2P file doesn't exist yet.
+    mock_touchstone = MagicMock()
+    mock_touchstone.return_value.s21_db.return_value = 0.0
+    mock_touchstone.return_value.s11_db.return_value = 0.0
+    mock_touchstone.return_value.s_db.return_value   = 0.0
+
     try:
-        module.run(**kwargs)
-    except Exception:
-        pass  # best-effort estimate
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch("time.sleep"))
+            stack.enter_context(patch.object(cal_store, "load", return_value=mock_cal))
+            if hasattr(module, "Touchstone"):
+                stack.enter_context(patch.object(module, "Touchstone", mock_touchstone))
+            module.run(**kwargs)
+    except Exception as _e:
+        log.debug("_estimate_points: dry-run raised %s: %s", type(_e).__name__, _e)
 
     return writer.count
+
+
+def _probe_instruments(
+    required: dict[str, type],
+    bench:    BenchConfig,
+    mock:     bool,
+) -> dict[str, tuple[bool | None, str]]:
+    """Attempt connect + identify + disconnect for each instrument.
+
+    Returns ``{name: (reachable, detail)}`` where:
+      - ``reachable`` is ``True`` / ``False`` for real instruments,
+        ``None`` when running in mock mode (no probe attempted).
+      - ``detail`` is the IDN string, a short error message, or ``"mock"``.
+    """
+    if mock:
+        return {name: (None, "mock") for name in required}
+
+    from loadpull.transport.visa import VisaTransport
+
+    results: dict[str, tuple[bool | None, str]] = {}
+
+    for name, _interface in required.items():
+        cfg  = bench.instruments[name]
+        cls  = registry.resolve(cfg.driver)
+
+        read_term  = (cfg.read_terminator
+                      if cfg.read_terminator  is not None
+                      else getattr(cls, "READ_TERMINATOR",  None))
+        write_term = (cfg.write_terminator
+                      if cfg.write_terminator is not None
+                      else getattr(cls, "WRITE_TERMINATOR", None))
+
+        transport = VisaTransport(
+            cfg.resource,
+            default_timeout_s=2.0,
+            read_terminator=read_term,
+            write_terminator=write_term,
+        )
+
+        kwargs: dict = {}
+        if cfg.channel        is not None: kwargs["channel"]        = cfg.channel
+        if cfg.input_port     is not None: kwargs["input_port"]     = cfg.input_port
+        if cfg.output_port    is not None: kwargs["output_port"]    = cfg.output_port
+        if cfg.generator_port is not None: kwargs["generator_port"] = cfg.generator_port
+
+        try:
+            transport.connect()
+            try:
+                inst = cls(transport, **kwargs)
+                idn  = inst.identify().strip()
+                results[name] = (True, idn[:80])
+            except Exception as e:
+                results[name] = (False, f"IDN failed: {e}")
+            finally:
+                try:
+                    transport.disconnect()
+                except Exception:
+                    pass
+        except Exception as e:
+            short = str(e).split("\n")[0][:80]
+            results[name] = (False, short)
+
+    return results
 
 
 def _print_preflight_report(
     module:          ModuleType,
     bench:           BenchConfig,
     required:        dict[str, type],
+    probe:           dict[str, tuple[bool | None, str]],
     shutdown_lines:  list[str],
     point_count:     int,
     run_dir:         Path,
@@ -249,17 +335,28 @@ def _print_preflight_report(
     mode_label = "  [MOCK — no hardware]" if mock else ""
 
     print()
-    print("═" * 55)
+    print("═" * 70)
     print(f"  PREFLIGHT: {name}{mode_label}")
     print(f"  Bench:     {bench.name}")
-    print("═" * 55)
+    print("═" * 70)
     print()
     print("  Instruments")
-    for inst_name, interface in required.items():
+    print(f"    {'NAME':<16} {'DRIVER':<14} {'ADDRESS':<26}  CFG  REACH")
+    print(f"    {'─'*16} {'─'*14} {'─'*26}  {'─'*3}  {'─'*5}")
+    for inst_name, _interface in required.items():
         cfg     = bench.instruments[inst_name]
         addr    = cfg.address_with_channel()
         driver  = cfg.driver
-        print(f"    {inst_name:<16} {driver:<14} {addr:<24} ✓")
+        reachable, detail = probe.get(inst_name, (None, ""))
+        if reachable is None:
+            reach_mark = "—"
+        elif reachable:
+            reach_mark = "✓"
+        else:
+            reach_mark = "✗"
+        print(f"    {inst_name:<16} {driver:<14} {addr:<26}  ✓    {reach_mark}")
+        if reachable is False:
+            print(f"    {'':56}  {detail}")
     print()
     print("  Shutdown sequence")
     if shutdown_lines:
@@ -283,7 +380,7 @@ def _connect_real_instruments(
     required: dict[str, type],
     bench:    BenchConfig,
 ) -> dict[str, Instrument]:
-    """Instantiate and connect real instrument drivers from the bench config."""
+    """Instantiate real instrument drivers from the bench config (does not connect)."""
     # Group by address to share physical connections for multi-channel supplies
     from loadpull.transport.visa import VisaTransport
 
@@ -380,6 +477,9 @@ def run_test(
     shutdown_lines = _dry_run_shutdown(module, mocks)
     point_count    = _estimate_points(module, mocks)
 
+    # ── Connectivity probe (real instruments only, 2 s timeout each) ──────────
+    probe = _probe_instruments(required, bench, mock)
+
     # ── Compute run directory path (mkdir deferred until confirmed) ───────────
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     test_name = getattr(getattr(module, "METADATA", {}), "get",
@@ -401,9 +501,11 @@ def run_test(
             "bench_name":       bench.name,
             "mock":             mock,
             "instruments": [
-                {"name": n,
-                 "driver":  bench.instruments[n].driver,
-                 "address": bench.instruments[n].address_with_channel()}
+                {"name":         n,
+                 "driver":       bench.instruments[n].driver,
+                 "address":      bench.instruments[n].address_with_channel(),
+                 "reachable":    probe[n][0],
+                 "reach_detail": probe[n][1]}
                 for n in required
             ],
             "shutdown_lines":    shutdown_lines,
@@ -418,7 +520,7 @@ def run_test(
             return
     else:
         _print_preflight_report(
-            module, bench, required, shutdown_lines,
+            module, bench, required, probe, shutdown_lines,
             point_count, run_dir, mock,
         )
         if not force:
@@ -431,6 +533,18 @@ def run_test(
 
     # ── Create run directory and start backend ────────────────────────────────
     run_dir.mkdir(parents=True, exist_ok=True)
+
+    # File log — captures all loadpull.* messages for the duration of this run
+    _log_path    = run_dir / "run.log"
+    _file_handler = logging.FileHandler(_log_path, encoding="utf-8")
+    _file_handler.setLevel(logging.DEBUG)
+    _file_handler.setFormatter(
+        logging.Formatter("%(asctime)s  %(levelname)-8s  %(name)s  %(message)s",
+                          datefmt="%Y-%m-%dT%H:%M:%S")
+    )
+    _loadpull_logger = logging.getLogger("loadpull")
+    _loadpull_logger.setLevel(logging.DEBUG)
+    _loadpull_logger.addHandler(_file_handler)
 
     if backend is not None:
         backend.start(run_dir / "wal.jsonl")
@@ -489,18 +603,35 @@ def run_test(
 
     finally:
         # Always runs — clean exit, crash, or abort
+
+        # Check and log instrument errors before shutdown
+        for name, inst in instruments.items():
+            try:
+                errors = inst.check_errors()
+                if errors:
+                    for err in errors:
+                        log.warning("instrument error [%s]: %s", name, err)
+                else:
+                    log.debug("instrument check_errors [%s]: no errors", name)
+            except Exception as e:
+                log.warning("check_errors failed for %s: %s", name, e)
+
         print("  Shutdown...")
+        log.info("shutdown started")
         shutdown_kwargs = {name: instruments[name] for name in shutdown_params}
         try:
             module.shutdown(**shutdown_kwargs)
+            log.info("shutdown complete")
             print("    ✓")
         except Exception as e:
+            log.error("shutdown raised %s: %s", type(e).__name__, e)
             print(f"    WARNING: shutdown raised {type(e).__name__}: {e}")
 
         # Disconnect all instruments
         for name, inst in instruments.items():
             try:
                 inst.disconnect()
+                log.debug("disconnected %s", name)
             except Exception:
                 pass
 
@@ -522,6 +653,10 @@ def run_test(
             wal_path.unlink()
             print(f"    wal.jsonl → data.nc  ✓  ({count} points)")
             print(f"    wal.jsonl deleted    ✓")
+
+        # Remove file log handler so it doesn't carry over to subsequent runs
+        _loadpull_logger.removeHandler(_file_handler)
+        _file_handler.close()
 
         print()
         print(f"  Done. Results: {run_dir}")

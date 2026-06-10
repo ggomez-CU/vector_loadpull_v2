@@ -51,8 +51,10 @@ class DashBackend:
         self._aborted             = False
         self._complete            = False
         self._confirmed           = False
+        self._running             = False
         self._verbose             = verbose
         self._last_records:       list[dict]              = []
+        self._wal_lock            = threading.Lock()
         self._confirmation_event  = threading.Event()
         self._thread:             threading.Thread | None = None
         self._app:                dash.Dash | None        = None
@@ -81,19 +83,19 @@ class DashBackend:
     def start(self, wal_path: Path) -> None:
         """Record wal path — server is already running from await_confirmation."""
         self._wal_path = wal_path
+        self._running  = True
 
     def stop(self) -> None:
         """Best-effort shutdown. Daemon thread exits with the process."""
         pass
 
     def notify_complete(self) -> None:
-        # Force a final WAL read while the file still exists so the cache
-        # holds all records before the runner deletes the WAL.
-        if self._wal_path is not None and self._wal_path.exists():
-            records = self._read_wal()
-            if records:
-                self._last_records = records
-        self._complete = True
+        # Acquire lock so no background thread can have the WAL open when the
+        # runner deletes it immediately after this method returns.
+        with self._wal_lock:
+            if self._wal_path is not None and self._wal_path.exists():
+                self._read_wal_nolock()
+            self._complete = True
 
     # ── Internal ──────────────────────────────────────────────────────────────
 
@@ -122,35 +124,54 @@ class DashBackend:
             except (urllib.error.URLError, OSError):
                 time.sleep(0.1)
 
-    def _read_wal(self) -> list[dict]:
-        """Read WAL records, caching the last successful read.
-
-        After the test ends the WAL is deleted, but this method returns
-        the cached records so plots stay populated until the user exits.
-        """
-        if self._wal_path is None or not self._wal_path.exists():
+    def _read_wal_nolock(self) -> list[dict]:
+        """Read WAL records without acquiring _wal_lock. Caller must hold it."""
+        if self._wal_path is None or not self._wal_path.exists() or self._complete:
             return self._last_records
-        records = []
+        all_lines = []
         try:
             with self._wal_path.open() as f:
                 for line in f:
                     line = line.strip()
                     if line:
                         try:
-                            records.append(json.loads(line))
+                            all_lines.append(json.loads(line))
                         except json.JSONDecodeError:
                             pass
         except OSError:
             return self._last_records
+
+        # Find the last plot-reset sentinel and discard everything before it
+        last_reset = -1
+        for i, rec in enumerate(all_lines):
+            if rec.get("__plot_reset__"):
+                last_reset = i
+        records = [r for r in all_lines[last_reset + 1:] if "__plot_reset__" not in r]
+
         if records:
             self._last_records = records
         return self._last_records
 
+    def _read_wal(self) -> list[dict]:
+        """Read WAL records, caching the last successful read.
+
+        After the test ends the WAL is deleted, but this method returns
+        the cached records so plots stay populated until the user exits.
+        """
+        with self._wal_lock:
+            return self._read_wal_nolock()
+
     # ── Dash app ──────────────────────────────────────────────────────────────
 
     def _build_app(self) -> dash.Dash:
-        app = dash.Dash(__name__, update_title=None)
+        app = dash.Dash(__name__, update_title=None, suppress_callback_exceptions=True)
         app.title = "loadpull — live plot"
+
+        # Silently swallow stale-tab callback requests (e.g. old tab with a
+        # different plot count polling a new server instance).
+        @app.server.errorhandler(Exception)
+        def _handle_any(e):
+            return {"status": "error", "message": str(e)}, 500
         app.layout = html.Div([
             dcc.Store(id="view-store", data="preflight"),
             dcc.Store(id="aborted-store", data=False),
@@ -176,15 +197,43 @@ class DashBackend:
         run_dir   = info.get("run_dir", "")
         mock_tag  = "  [MOCK — no hardware]" if mock else ""
 
+        def _reach_cell(reachable, detail):
+            if reachable is None:
+                return html.Td("—", style={"color": "#aaa", "paddingLeft": "12px",
+                                           "fontSize": "13px"})
+            if reachable:
+                return html.Td("✓", style={"color": "green", "paddingLeft": "12px"})
+            return html.Td(
+                [html.Span("✗", style={"color": "red"}),
+                 html.Span(f"  {detail}", style={"color": "#c0392b",
+                                                  "fontSize": "11px",
+                                                  "marginLeft": "6px"})],
+                style={"paddingLeft": "12px"},
+            )
+
         instr_rows = [
             html.Tr([
                 html.Td(i["name"],    style={**_MONO, "paddingRight": "24px"}),
                 html.Td(i["driver"],  style={**_MONO, "paddingRight": "24px"}),
                 html.Td(i["address"], style=_MONO),
                 html.Td("✓", style={"color": "green", "paddingLeft": "12px"}),
+                _reach_cell(i.get("reachable"), i.get("reach_detail", "")),
             ])
             for i in instrs
         ]
+
+        instr_header = html.Tr([
+            html.Th("Name",       style={**_MONO, "paddingRight": "24px",
+                                         "fontWeight": "bold", "paddingBottom": "6px"}),
+            html.Th("Driver",     style={**_MONO, "paddingRight": "24px",
+                                         "fontWeight": "bold", "paddingBottom": "6px"}),
+            html.Th("Address",    style={**_MONO, "fontWeight": "bold",
+                                         "paddingBottom": "6px"}),
+            html.Th("Configured", style={"paddingLeft": "12px", "fontWeight": "bold",
+                                         "paddingBottom": "6px", "fontSize": "13px"}),
+            html.Th("Reachable",  style={"paddingLeft": "12px", "fontWeight": "bold",
+                                         "paddingBottom": "6px", "fontSize": "13px"}),
+        ])
 
         shutdown_text = "\n".join(shutdown) if shutdown else "(empty — no shutdown actions)"
 
@@ -198,8 +247,10 @@ class DashBackend:
 
             html.Div([
                 html.H4("Instruments", style={"margin": "0 0 10px 0"}),
-                html.Table(html.Tbody(instr_rows),
-                           style={"borderCollapse": "collapse", "width": "100%"}),
+                html.Table(
+                    [html.Thead(instr_header), html.Tbody(instr_rows)],
+                    style={"borderCollapse": "collapse", "width": "100%"},
+                ),
             ], style=_CARD),
 
             html.Div([
@@ -311,11 +362,16 @@ class DashBackend:
             figure_outputs
             + [Output("status-label", "children"),
                Output("point-label",  "children"),
-               Output("exit-btn",     "style")],
+               Output("exit-btn",     "style"),
+               Output("view-store",   "data", allow_duplicate=True)],
             Input("interval",     "n_intervals"),
             State("view-store",   "data"),
+            prevent_initial_call=True,
         )
         def update_running(n, view):
+            # If server is running but browser refreshed back to preflight, fix it
+            if self._running and view != "running":
+                view = "running"
             if view != "running":
                 raise dash.exceptions.PreventUpdate
             records   = self._read_wal()
@@ -327,7 +383,7 @@ class DashBackend:
                          else {**_BTN, "display": "none"}
             figures = [self._make_figure(self._plots[i], records)
                        for i in range(n_plots)]
-            return figures + [status, points, exit_style]
+            return figures + [status, points, exit_style, "running"]
 
         # ── Abort button ──────────────────────────────────────────────────────
 

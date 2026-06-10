@@ -21,7 +21,7 @@ class MockTuner(MockInstrument, Tuner):
         Tuner.__init__(self)
         data = json.loads((_FIXTURES / f"{fixture}.json").read_text())
         object.__setattr__(self, "_fixture", data)
-        object.__setattr__(self, "_position", TunerPosition(x=0.0, y=0.0))
+        object.__setattr__(self, "_position", TunerPosition(x=0.0, y_low=0.0, y_high=0.0))
 
     # ── Base Instrument ───────────────────────────────────────────────────────
 
@@ -39,7 +39,7 @@ class MockTuner(MockInstrument, Tuner):
         )
 
     def reset(self) -> None:
-        object.__setattr__(self, "_position", TunerPosition(x=0.0, y=0.0))
+        object.__setattr__(self, "_position", TunerPosition(x=0.0, y_low=0.0, y_high=0.0))
 
     def clear(self) -> None:
         pass
@@ -63,12 +63,13 @@ class MockTuner(MockInstrument, Tuner):
         fixture = object.__getattribute__(self, "_fixture")
         if fixture.get("stuck", False):
             sp = fixture["stuck_position"]
-            return TunerPosition(x=sp["x"], y=sp["y"])
+            return TunerPosition(x=sp["x"], y_low=sp["y_low"], y_high=sp["y_high"])
         return object.__getattribute__(self, "_position")
 
     def get_limits(self) -> TunerLimits:
         lim = object.__getattribute__(self, "_fixture")["limits"]
         return TunerLimits(
-            x_min=lim["x_min"], x_max=lim["x_max"],
-            y_min=lim["y_min"], y_max=lim["y_max"],
+            x_min=0.0,      x_max=lim["x_max"],
+            y_low_min=0.0,  y_low_max=lim["y_low_max"],
+            y_high_min=0.0, y_high_max=lim["y_high_max"],
         )

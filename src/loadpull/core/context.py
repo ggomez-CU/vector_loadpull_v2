@@ -64,12 +64,13 @@ class _Cal:
         """
         self._store.record(name, **kwargs)
 
-    def fit_and_save(self, name: str) -> None:
-        """Fit the accumulated cal points and save to calfiles/.
+    def fit_and_save_2d(self, name: str) -> None:
+        """Fit accumulated points using the 2D grid method and save to calfiles/."""
+        self._store.fit_and_save_2d(name)
 
-        Uses the tuner cal fitting math from loadpull.cal.tuner_cal.
-        """
-        self._store.fit_and_save(name)
+    def fit_and_save_power(self, name: str, meter_name: str = "") -> None:
+        """Fit accumulated power cal points and save to calfiles/."""
+        self._store.fit_and_save_power(name, meter_name=meter_name)
 
 
 # ── Plot sub-object ───────────────────────────────────────────────────────────
@@ -89,24 +90,26 @@ class _SweepIterator:
 
     def __init__(
         self,
-        points:   np.ndarray,
-        ctx:      TestContext,
-        total:    int,
+        points:    np.ndarray,
+        ctx:       TestContext,
+        stack_idx: int,
     ):
-        self._points = points
-        self._ctx    = ctx
-        self._total  = total
-        self._index  = 0
+        self._points    = points
+        self._ctx       = ctx
+        self._stack_idx = stack_idx
+        self._index     = 0
 
     def __iter__(self) -> Iterator:
         return self
 
     def __next__(self):
         if self._index >= len(self._points):
+            self._ctx._sweep_stack.pop()
             raise StopIteration
         value = self._points[self._index]
         self._index += 1
-        self._ctx._sweep_progress(self._index, self._total)
+        self._ctx._sweep_stack[self._stack_idx] = (self._index, len(self._points))
+        self._ctx._sweep_progress()
         return float(value)
 
     def __len__(self) -> int:
@@ -127,8 +130,7 @@ class TestContext:
         self._writer       = writer
         self._run_dir      = run_dir
         self._should_abort = should_abort
-        self._total_sweep  = 0
-        self._sweep_index  = 0
+        self._sweep_stack: list[tuple[int, int]] = []
 
         self.log  = _Log(logging.getLogger("loadpull.test"))
         self.cal  = _Cal(cal_store)
@@ -155,6 +157,18 @@ class TestContext:
             from loadpull.core.exceptions import AbortRequested
             raise AbortRequested("Aborted by user")
         self._writer.write(group, kwargs)
+
+    def plot_reset(self) -> None:
+        """Clear the live plots.
+
+        Writes a sentinel to the WAL so the Dash backend discards all
+        previously plotted records and starts a fresh display. Useful
+        between sub-sweeps (e.g. between each tuner arc) to avoid the
+        live view accumulating data from all arcs at once.
+
+        Has no effect on the final NetCDF output — all data is still saved.
+        """
+        self._writer.write_reset()
 
     # ── Sweep ─────────────────────────────────────────────────────────────────
 
@@ -185,13 +199,13 @@ class TestContext:
                 "or ctx.sweep([list of points])"
             )
 
-        self._total_sweep = len(points)
-        self._sweep_index = 0
-        return _SweepIterator(points, self, len(points))
+        stack_idx = len(self._sweep_stack)
+        self._sweep_stack.append((0, len(points)))
+        return _SweepIterator(points, self, stack_idx)
 
     # ── Internal ──────────────────────────────────────────────────────────────
 
-    def _sweep_progress(self, index: int, total: int) -> None:
+    def _sweep_progress(self) -> None:
         """Called by _SweepIterator on each step to update progress display."""
-        self._sweep_index = index
-        print(f"  [{index:>{len(str(total))}}/{total}]", end="\r", flush=True)
+        parts = [f"{i:>{len(str(t))}}/{t}" for i, t in self._sweep_stack]
+        print("  [" + "][".join(parts) + "]", end="\r", flush=True)

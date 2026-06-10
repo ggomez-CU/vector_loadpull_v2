@@ -14,6 +14,9 @@ def __getattr__(name):
     if name == "TestContext":
         from loadpull.core.context import TestContext
         return TestContext
+    if name == "Touchstone":
+        from loadpull.rf.touchstone import Touchstone
+        return Touchstone
     raise AttributeError(f"module 'loadpull' has no attribute {name!r}")
 
-__all__ = ["TestContext"]
+__all__ = ["TestContext", "Touchstone"]

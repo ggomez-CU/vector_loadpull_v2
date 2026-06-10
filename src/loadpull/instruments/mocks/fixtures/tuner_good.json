@@ -2,8 +2,9 @@
     "_description": "Clean tuner responses — moves successfully to any position",
     "identify": "FocusTuner,mock-serial,mock-fw",
     "limits": {
-        "x_min": 0.0, "x_max": 5900.0,
-        "y_min": 0.0, "y_max": 8780.0
+        "x_max":      5900.0,
+        "y_low_max":  8780.0,
+        "y_high_max": 8780.0
     },
     "settle_time_s": 0.0
 }

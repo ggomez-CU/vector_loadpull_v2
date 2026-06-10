@@ -173,6 +173,62 @@ def test_write_manifest_creates_file(tmp_path):
     assert manifest["completed_at"] is None
 
 
+def test_write_manifest_copies_test_source(tmp_path):
+    test_file = tmp_path / "src_dir" / "my_test.py"
+    test_file.parent.mkdir()
+    test_file.write_text("METADATA = {'name': 'My Test'}\n")
+
+    run_dir = tmp_path / "run_dir"
+    run_dir.mkdir()
+
+    write_manifest(
+        run_dir    = run_dir,
+        test_name  = "My Test",
+        bench_name = "Lab A",
+        test_file  = str(test_file),
+        bench_file = "benches/lab_a.yaml",
+    )
+
+    manifest = json.loads((run_dir / "manifest.json").read_text())
+    assert manifest["test_source"] == "test_source.py"
+    assert (run_dir / "test_source.py").read_text() == test_file.read_text()
+
+
+def test_write_manifest_handles_missing_test_file(tmp_path):
+    write_manifest(
+        run_dir    = tmp_path,
+        test_name  = "My Test",
+        bench_name = "Lab A",
+        test_file  = "tests/my_test.py",
+        bench_file = "benches/lab_a.yaml",
+    )
+    manifest = json.loads((tmp_path / "manifest.json").read_text())
+    assert manifest["test_source"] is None
+    assert not (tmp_path / "test_source.py").exists()
+
+
+def test_write_manifest_test_source_immutable_after_edit(tmp_path):
+    test_file = tmp_path / "my_test.py"
+    test_file.write_text("VERSION = 1\n")
+
+    run_dir = tmp_path / "run_dir"
+    run_dir.mkdir()
+
+    write_manifest(
+        run_dir    = run_dir,
+        test_name  = "My Test",
+        bench_name = "Lab A",
+        test_file  = str(test_file),
+        bench_file = "benches/lab_a.yaml",
+    )
+
+    test_file.write_text("VERSION = 2\n")
+
+    snapshot = (run_dir / "test_source.py").read_text()
+    assert "VERSION = 1" in snapshot
+    assert "VERSION = 2" not in snapshot
+
+
 def test_complete_manifest_updates_status(tmp_path):
     write_manifest(
         run_dir    = tmp_path,

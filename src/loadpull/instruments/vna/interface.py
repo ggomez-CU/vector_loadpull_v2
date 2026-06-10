@@ -65,6 +65,16 @@ class VNA(Instrument):
     def set_if_bandwidth(self, hz: float) -> None:
         """Set the IF bandwidth in Hz. Lower = less noise, slower sweep."""
 
+    @abstractmethod
+    def set_cw(self, freq_hz: float) -> None:
+        """Enter CW hold mode at freq_hz.
+
+        Sets sweep type to CW, configures the frequency, and holds (INIT:CONT OFF)
+        so the RF output stays on continuously with no sweep cycling.
+        Required before using thermistor power meters — continuous sweeping
+        causes brief RF interruptions that corrupt slow thermal readings.
+        """
+
     # ── Sweep mode ────────────────────────────────────────────────────────────
 
     @abstractmethod
@@ -90,6 +100,56 @@ class VNA(Instrument):
         """Trigger a frequency sweep and return wave quantities at all points.
 
         Returns WaveParams with numpy array fields.
+        """
+
+    # ── Absolute power (dBm direct from VNA hardware) ─────────────────────────
+
+    @abstractmethod
+    def measure_input_power_dbm(self, freq_hz: float) -> float:
+        """Return incident power at the input port in dBm (MLOG of a-wave).
+
+        Reads the a-wave at the port configured as input_port in the bench YAML.
+        The VNA formats the reading as MLOG → FDAT so the application receives
+        a scalar dBm value referred to the VNA port reference plane.
+        Use VnaPowerCal to correct to the DUT plane.
+        """
+
+    @abstractmethod
+    def measure_output_power_dbm(self, freq_hz: float) -> float:
+        """Return delivered power at the output port in dBm (MLOG of b-wave).
+
+        Reads the b-wave at the port configured as output_port in the bench YAML.
+        The VNA formats the reading as MLOG → FDAT so the application receives
+        a scalar dBm value referred to the VNA port reference plane.
+        Use VnaPowerCal to correct to the DUT plane.
+        """
+
+    @abstractmethod
+    def measure_reflected_input_power_dbm(self, freq_hz: float) -> float:
+        """Return reflected power at the input port in dBm (MLOG of b-wave at input_port).
+
+        This is b1 — the wave coming back out of the DUT input toward the source.
+        Referred to the VNA port reference plane.
+        """
+
+    @abstractmethod
+    def measure_incident_output_power_dbm(self, freq_hz: float) -> float:
+        """Return incident power at the output port in dBm (MLOG of a-wave at output_port).
+
+        This is a2 — the wave arriving at the output port from the load side.
+        Referred to the VNA port reference plane.
+        """
+
+    # ── Attenuator ────────────────────────────────────────────────────────────
+
+    @abstractmethod
+    def get_source_attenuation_db(self, port: int | None = None) -> float:
+        """Return the current source attenuator setting in dB for the given port.
+
+        If port is None, queries the generator port configured in the bench YAML.
+        In low-noise (auto) mode the hardware selects the attenuator value based
+        on the set power level — this method reads back whatever the instrument
+        has chosen.
         """
 
     # ── Single point mode ─────────────────────────────────────────────────────

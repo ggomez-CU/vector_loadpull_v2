@@ -3,9 +3,12 @@ __pycache__/
 *.pyo
 *.pyd
 .venv/
+.venv-win/
 *.egg-info/
 dist/
 build/
 .pytest_cache/
 .mypy_cache/
 *.DS_Store
+CHEATSHEET.md
+runs/

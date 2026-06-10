@@ -5,6 +5,8 @@ Used for instruments on GPIB, USB-TMC, or VXI-11.
 Requires pyvisa: pip install loadpull[visa]
 """
 
+import logging
+
 from loadpull.core.exceptions import (
     ConfigurationError,
     ConnectionError,
@@ -17,6 +19,8 @@ try:
     _VISA_AVAILABLE = True
 except ImportError:
     _VISA_AVAILABLE = False
+
+_log = logging.getLogger(__name__)
 
 
 class VisaTransport:
@@ -95,9 +99,9 @@ class VisaTransport:
         except pyvisa.errors.VisaIOError as e:
             if "timeout" in str(e).lower():
                 timeout = timeout_s or self._default_timeout
-                raise TimeoutError(
-                    f"No response from '{self._resource}' within {timeout}s"
-                ) from e
+                msg = f"TIMEOUT querying '{self._resource}' after {timeout}s  (cmd: {command!r})"
+                _log.warning(msg, stack_info=True)
+                raise TimeoutError(msg) from e
             raise CommandError(
                 f"Query failed on '{self._resource}': {e}"
             ) from e
@@ -112,9 +116,10 @@ class VisaTransport:
         except pyvisa.errors.VisaIOError as e:
             if "timeout" in str(e).lower():
                 timeout = timeout_s or self._default_timeout
-                raise TimeoutError(
-                    f"No response from '{self._resource}' within {timeout}s"
-                ) from e
+                msg = f"TIMEOUT reading '{self._resource}' after {timeout}s"
+                if timeout > 1.0:   # suppress expected drain timeouts (< 1s)
+                    _log.warning(msg, stack_info=True)
+                raise TimeoutError(msg) from e
             raise CommandError(f"Read failed on '{self._resource}': {e}") from e
         finally:
             self._set_timeout(None)

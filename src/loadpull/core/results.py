@@ -15,6 +15,7 @@ with a manifest missing completed_at indicates an incomplete run.
 from __future__ import annotations
 
 import json
+import shutil
 import threading
 import time
 from datetime import datetime, timezone
@@ -33,11 +34,20 @@ def write_manifest(
     test_file:   str,
     bench_file:  str,
 ) -> None:
+    # Snapshot the test script as it existed at run time, so later edits to
+    # the source file don't change what this run is understood to have run.
+    test_source = None
+    test_path   = Path(test_file)
+    if test_path.is_file():
+        test_source = "test_source.py"
+        shutil.copy2(test_path, run_dir / test_source)
+
     manifest = {
         "test_name":   test_name,
         "bench_name":  bench_name,
         "test_file":   test_file,
         "bench_file":  bench_file,
+        "test_source": test_source,
         "started_at":  datetime.now(timezone.utc).isoformat(),
         "completed_at": None,
         "status":      "running",
@@ -72,6 +82,16 @@ class ResultWriter:
         self._point_count = 0
         self._lock        = threading.Lock()
         self._fh          = self._path.open("a", buffering=1)  # line-buffered
+
+    def write_reset(self) -> None:
+        """Write a plot-reset sentinel to the WAL.
+
+        The Dash backend discards all records before the most recent sentinel,
+        so the live plots show only data collected after the reset.
+        Sentinels are stripped from the NetCDF output.
+        """
+        with self._lock:
+            self._fh.write(json.dumps({"__plot_reset__": True}) + "\n")
 
     def write(self, group: str, data: dict) -> None:
         row = {"group": group}
@@ -127,6 +147,9 @@ def consolidate_wal(run_dir: Path) -> int:
 
     if not records:
         return 0
+
+    # Strip plot-reset sentinels — they are only used by the live GUI
+    records = [r for r in records if "__plot_reset__" not in r]
 
     # Group records by measurement group
     groups: dict[str, list[dict]] = {}

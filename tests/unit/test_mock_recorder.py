@@ -193,10 +193,11 @@ def test_mocktuner_move_to_updates_position():
     from loadpull.instruments.tuner.interface import TunerPosition
     tuner = MockTuner()
     tuner.connect()
-    tuner.move_to(TunerPosition(x=1000.0, y=5000.0))
+    tuner.move_to(TunerPosition(x=1000.0, y_low=5000.0, y_high=0.0))
     pos = tuner.get_position()
     assert pos.x == 1000.0
-    assert pos.y == 5000.0
+    assert pos.y_low == 5000.0
+    assert pos.y_high == 0.0
 
 
 def test_mocktuner_stuck_fixture_ignores_move():
@@ -204,10 +205,11 @@ def test_mocktuner_stuck_fixture_ignores_move():
     from loadpull.instruments.tuner.interface import TunerPosition
     tuner = MockTuner(fixture="tuner_stuck")
     tuner.connect()
-    tuner.move_to(TunerPosition(x=1000.0, y=5000.0))
+    tuner.move_to(TunerPosition(x=1000.0, y_low=5000.0, y_high=0.0))
     pos = tuner.get_position()
     assert pos.x == 0.0
-    assert pos.y == 0.0
+    assert pos.y_low == 0.0
+    assert pos.y_high == 0.0
 
 
 def test_mocktuner_get_limits():
@@ -216,7 +218,8 @@ def test_mocktuner_get_limits():
     tuner.connect()
     limits = tuner.get_limits()
     assert limits.x_max == 5900.0
-    assert limits.y_max == 8780.0
+    assert limits.y_low_max == 8780.0
+    assert limits.y_high_max == 8780.0
 
 
 # ── MockPowerSupply ───────────────────────────────────────────────────────────

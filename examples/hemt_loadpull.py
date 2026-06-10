@@ -102,7 +102,7 @@ def run(
 
         # Move source tuner to conjugate match (position 0,0 for simplicity)
         from loadpull.instruments.tuner.interface import TunerPosition
-        source_tuner.move_to(TunerPosition(x=0.0, y=0.0))
+        source_tuner.move_to(TunerPosition(x=0.0, y_low=0.0, y_high=0.0))
 
         for gamma_target in TARGET_GAMMAS:
 
