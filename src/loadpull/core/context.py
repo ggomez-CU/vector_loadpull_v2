@@ -21,6 +21,7 @@ import numpy as np
 if TYPE_CHECKING:
     from loadpull.core.results import ResultWriter
     from loadpull.cal.cal_store import CalStore
+    from loadpull.config.schema import BenchConfig
 
 
 # ── Logging sub-object ────────────────────────────────────────────────────────
@@ -126,15 +127,17 @@ class TestContext:
         cal_store:    CalStore,
         run_dir:      Path,
         should_abort: Callable[[], bool] | None = None,
+        bench:        BenchConfig | None = None,
     ):
         self._writer       = writer
         self._run_dir      = run_dir
         self._should_abort = should_abort
         self._sweep_stack: list[tuple[int, int]] = []
 
-        self.log  = _Log(logging.getLogger("loadpull.test"))
-        self.cal  = _Cal(cal_store)
-        self.plot = _Plot()
+        self.log   = _Log(logging.getLogger("loadpull.test"))
+        self.cal   = _Cal(cal_store)
+        self.plot  = _Plot()
+        self.bench = bench
 
     # ── Results ───────────────────────────────────────────────────────────────
 

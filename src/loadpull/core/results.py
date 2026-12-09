@@ -33,6 +33,8 @@ def write_manifest(
     bench_name:  str,
     test_file:   str,
     bench_file:  str,
+    dut_input_attenuator_db:  float = 0.0,
+    dut_output_attenuator_db: float = 0.0,
 ) -> None:
     # Snapshot the test script as it existed at run time, so later edits to
     # the source file don't change what this run is understood to have run.
@@ -52,6 +54,8 @@ def write_manifest(
         "completed_at": None,
         "status":      "running",
         "point_count": 0,
+        "dut_input_attenuator_db":  dut_input_attenuator_db,
+        "dut_output_attenuator_db": dut_output_attenuator_db,
     }
     (run_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
 

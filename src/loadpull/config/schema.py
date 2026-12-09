@@ -51,6 +51,30 @@ class BenchConfig(BaseModel):
     instruments: dict[str, InstrumentConfig]
     timing:      TimingConfig = TimingConfig()
 
+    # Power meter noise floor, in dBm at the meter's own input — readings
+    # below this are unreliable and test scripts should fall back to a
+    # VNA-based power cal instead. Same physical instrument on every
+    # coupled port, so this is a single bench-wide value.
+    #
+    # NOTE on PM vs. VNA-cal power under mismatch: the directional couplers
+    # feeding the power meters have finite directivity. Under significant
+    # load mismatch, the reflected wave leaks into the meter's "forward"
+    # reading, so the PM-based DUT-plane power becomes unreliable even when
+    # it is well above this floor. Load-pull test scripts therefore treat
+    # the VNA-cal-based power as ground truth for pin/pout/gain at any
+    # non-matched impedance point (load tuner away from home), not just
+    # when the PM is below this floor. See pin_source/pout_source and
+    # *_pm_vna_diff_db/_disagree fields recorded by those scripts.
+    power_meter_floor_dbm: float | None = None
+
+    # Fixed external attenuator pads inserted between the VNA/meter coupler
+    # and the DUT reference plane that are NOT accounted for in the
+    # power/VNA cals (e.g. a pad added for device protection after cal was
+    # run). Recorded to manifest.json so runs are traceable. dB, default 0.0
+    # (no extra pad).
+    dut_input_attenuator_db:  float = 0.0
+    dut_output_attenuator_db: float = 0.0
+
     @field_validator("instruments")
     @classmethod
     def instruments_not_empty(cls, v):

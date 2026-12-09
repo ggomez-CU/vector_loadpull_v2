@@ -201,7 +201,7 @@ def _dry_run_shutdown(
     return lines
 
 
-def _estimate_points(module: ModuleType, mocks: dict[str, Instrument]) -> int:
+def _estimate_points(module: ModuleType, mocks: dict[str, Instrument], bench: BenchConfig) -> int:
     """Dry-run run() with a counting context to estimate total record() calls."""
     import contextlib
     from unittest.mock import patch, MagicMock
@@ -217,7 +217,7 @@ def _estimate_points(module: ModuleType, mocks: dict[str, Instrument]) -> int:
 
     writer    = _CountingWriter()
     cal_store = CalStore(Path("."))  # dummy path for dry-run
-    ctx       = TestContext(writer=writer, cal_store=cal_store, run_dir=Path("."))
+    ctx       = TestContext(writer=writer, cal_store=cal_store, run_dir=Path("."), bench=bench)
 
     run_params = get_instrument_params(module.run)
     has_ctx    = "ctx" in inspect.signature(module.run).parameters
@@ -475,7 +475,7 @@ def run_test(
     # ── Preflight dry-run ─────────────────────────────────────────────────────
     mocks          = _build_mock_instruments(required, bench)
     shutdown_lines = _dry_run_shutdown(module, mocks)
-    point_count    = _estimate_points(module, mocks)
+    point_count    = _estimate_points(module, mocks, bench)
 
     # ── Connectivity probe (real instruments only, 2 s timeout each) ──────────
     probe = _probe_instruments(required, bench, mock)
@@ -556,6 +556,8 @@ def run_test(
         bench_name = bench.name,
         test_file  = str(test_path),
         bench_file = str(bench_path),
+        dut_input_attenuator_db  = bench.dut_input_attenuator_db,
+        dut_output_attenuator_db = bench.dut_output_attenuator_db,
     )
 
     # ── Connect instruments ───────────────────────────────────────────────────
@@ -577,7 +579,7 @@ def run_test(
     cal_store    = CalStore(run_dir.parent.parent / "calfiles")
     should_abort = (lambda: backend.is_aborted) if backend is not None else None
     ctx          = TestContext(writer=writer, cal_store=cal_store, run_dir=run_dir,
-                               should_abort=should_abort)
+                               should_abort=should_abort, bench=bench)
 
     consolidator.start()
 
