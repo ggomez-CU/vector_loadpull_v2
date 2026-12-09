@@ -206,6 +206,16 @@ Instrument names in the YAML must match parameter names in `run()` / `shutdown()
 
 ---
 
+## CLI reference and data rules
+
+- For any CLI question, read `../vector_loadpull_v2/CLI.md` first. Don't read
+  the app source unless CLI.md doesn't answer it.
+- Never read, open, grep, or plot measurement data or run output (`*.nc`,
+  `wal.jsonl`, cal JSON/CSV/MAT, plots/images, run logs). Work from manifests
+  and structure descriptions only. Never commit data to git.
+
+---
+
 ## Running a test
 
 **Mock run** (no hardware — works from WSL or Windows):

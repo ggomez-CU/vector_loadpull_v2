@@ -8,6 +8,18 @@ YAML-based instrument configuration, and a GUI. Built to be modular and extensib
 `../zna_passive_vector_loadpull/vector_loadpull_app` is READ ONLY.
 Never modify it. Use it to understand intent only.
 
+## CLI Reference
+- For any question about how to use the `loadpull` CLI, read `CLI.md` first.
+  Only read `src/loadpull/cli.py` if CLI.md doesn't answer it.
+- Any change to a CLI command or flag must update `CLI.md` in the same commit
+  (`tests/unit/test_cli_doc.py` enforces this).
+
+## Data Rules
+- Never read, open, grep, or plot measurement data or run output (`*.nc`,
+  `wal.jsonl`, cal JSON/CSV/MAT, plots/images, run logs). Work from manifests
+  and structure descriptions only.
+- Never commit data to git.
+
 ## Architecture Rules
 - All instruments inherit from a common base class
 - YAML configures instruments only
